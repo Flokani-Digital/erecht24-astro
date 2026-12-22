@@ -31,6 +31,8 @@ Die Demo ist unter `http://127.0.0.1:4337/` erreichbar. Sie verwendet ausschlie�
 
 Die Integrationstests verwenden drei getrennte Projekte unter `.test-work/`: statische Ausgabe, Node-SSR und Cloudflare mit dem standardmäßigen `workerd`-Prerendering. Sie installieren das tatsächliche Paketarchiv und starten lokale HTTP-Server. Vorher `npm ci` ausführen. NPM verwendet seinen lokalen Cache bevorzugt und darf fehlende Registry-Metadaten oder Pakete nachladen; ein vollständig vorgefüllter Cache ist nicht erforderlich. Echte eRecht24-Aufrufe sind im Testprozess gesperrt. Prozesse und Server werden auch bei Fehlern beendet. Erfolgreiche Testprojekte werden gelöscht; bei Fehlern bleiben die Artefakte unter `.test-work/` für die Diagnose erhalten.
 
+Astro-Server fragt der Test immer unter der Adresse ab, die Astro als `Local` meldet, nicht unter dem angefragten Port. Vite prüft den Port zusätzlich auf allen Netzwerkadressen und weicht auf den nächsten aus, wenn ein anderes Programm ihn verwendet. Früher fragte der Test dann 60 Sekunden lang den falschen Port ab und meldete „Server/Marker nicht erreichbar“ ohne Serverausgabe. Läuft ein Server trotzdem in den Timeout, enthält die Fehlermeldung den letzten Abruf, Prozesszustand und Alter, die Prozessgruppe, die Belegung des Ports und des Inspector-Ports 9229 sowie die Serverausgabe. Die Testschlüssel werden darin geschwärzt (`test/support/diagnose.mjs`).
+
 ## Schlüssel
 
 Der Developer-Key (Plugin-Key) steht in `src/plugin-key.ts` und ist im veröffentlichten Paket öffentlich. Der Projekt-API-Key ist geheim und gehört nie in den Code, in Tests oder in Commits. Für eigene Abrufe `.env` im Projekt anlegen (ist ignoriert) und mit `node --env-file=.env …` laden.

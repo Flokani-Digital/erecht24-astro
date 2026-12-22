@@ -6,6 +6,7 @@ import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { apiKey, pluginKey, texts, createMockServer } from '../support/mock-server.mjs';
+import { announcedUrl, redact, serverReport } from '../support/diagnose.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const preload = join(root, 'test/support/mock-fetch.mjs');
@@ -33,6 +34,7 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 function command(binary, args, cwd, env = cleanEnv) {
   const grouped = process.platform !== 'win32';
   const child = spawn(binary, args, { cwd, env, detached: grouped, stdio: ['ignore', 'pipe', 'pipe'] });
+  const startedAt = Date.now();
   let output = '';
   let exited = false;
   let killTimer;
@@ -55,7 +57,7 @@ function command(binary, args, cwd, env = cleanEnv) {
     child.once('error', (error) => { cleanup(); reject(error); });
     child.once('close', (code) => { cleanup(); resolve({ code, output }); });
   });
-  return { child, done, stop: async () => { stop(); await done; }, output: () => output, exited: () => exited };
+  return { child, startedAt, done, stop: async () => { stop(); await done; }, output: () => output, exited: () => exited };
 }
 
 // Include the body in the deadline: streamed errors can send headers and then hang.
@@ -89,22 +91,48 @@ async function until(check, timeout, description) {
     if (await check(deadline - Date.now())) return;
     await pause(100);
   }
-  assert.fail(description);
+  // Evaluate lazily: the output at the deadline matters, not the output at the start.
+  assert.fail(typeof description === 'function' ? await description() : description);
+}
+
+function report(server, url, lastAttempt) {
+  const { child, startedAt } = server;
+  return serverReport({
+    pid: child.pid, startedAt, exitCode: child.exitCode, signalCode: child.signalCode, output: server.output(),
+    // 9229 is the inspector port shared by all workerd instances on this machine.
+    ports: [...new Set([new URL(url).port, 9229])], lastAttempt,
+  });
+}
+
+// Never poll the requested port blindly. port() checks 127.0.0.1 only and releases the port again, but Vite
+// also requires it to be free on all addresses. Otherwise it logs that and listens on the next one.
+async function astroUrl(server, requested) {
+  let url;
+  await until(() => {
+    assert.ok(!server.exited(), redact(server.output()));
+    url = announcedUrl(server.output());
+    return url !== undefined;
+  }, 60_000, async () => `Server meldet keine Adresse (angefragt: Port ${requested})\n${await report(server, `http://127.0.0.1:${requested}`)}`);
+  return url;
 }
 
 async function waitForPage(server, url, marker) {
   let body;
+  let lastAttempt;
   await until(async (remaining) => {
-    assert.ok(!server.exited(), server.output());
+    assert.ok(!server.exited(), redact(server.output()));
     try {
       const result = await request(url, Math.min(5_000, remaining));
       body = result.body;
-      return result.status === 200 && (!marker || body.includes(marker));
+      const found = !marker || body.includes(marker);
+      lastAttempt = `HTTP ${result.status}${found ? '' : ', Marker fehlt'}`;
+      return result.status === 200 && found;
     } catch (error) {
       if (error.name === 'AssertionError') throw error;
+      lastAttempt = `${error.message}${error.cause ? ` (${error.cause.code ?? error.cause.message})` : ''}`;
       return false;
     }
-  }, 60_000, `Server/Marker nicht erreichbar: ${url}\n${server.output()}`);
+  }, 60_000, async () => `Server/Marker nicht erreichbar: ${url}\n${await report(server, url, lastAttempt)}`);
   return body;
 }
 
@@ -172,7 +200,7 @@ async function expectRenderError(server, url, message, status = 500) {
     assert.ok(!result.body.includes(texts.imprint.html_de), 'Fehlerrequest lieferte den Rechtstext');
   } else if (status) assert.equal(result.status, status === 'stream' ? 500 : status, result.body);
   else assert.ok(result.status >= 400, `Unerwartete erfolgreiche Runtime-Antwort: ${result.status}`);
-  await until(() => message.test(server.output().slice(logOffset)), 5_000, `Frische Paketfehlermeldung fehlt:\n${server.output()}`);
+  await until(() => message.test(server.output().slice(logOffset)), 5_000, () => `Frische Paketfehlermeldung fehlt:\n${redact(server.output())}`);
   return result?.body ?? '';
 }
 
@@ -321,9 +349,10 @@ const wrong: number = content.languages;
       ? command(process.execPath, ['dist/server/entry.mjs'], dirs[kind], { ...keyless, HOST: '127.0.0.1', PORT: String(number) })
       : astro(kind, ['preview', '--host', '127.0.0.1', '--port', String(number), '--ignore-lock'], keyless);
     try {
-      await waitForPage(preview, `http://127.0.0.1:${number}/`);
+      const url = kind === 'ssr' ? `http://127.0.0.1:${number}` : await astroUrl(preview, number);
+      await waitForPage(preview, url + '/');
       for (const [pathname, html] of legalPages) {
-        const result = await request(`http://127.0.0.1:${number}${pathname}`);
+        const result = await request(url + pathname);
         assert.equal(result.status, 200, `${pathname}\n${preview.output()}`);
         assert.ok(result.body.includes(html));
       }
@@ -339,8 +368,8 @@ const wrong: number = content.languages;
       mock.reset('unauthorized');
       const number = await port();
       const dev = astro(kind, ['dev', '--host', '127.0.0.1', '--port', String(number), '--ignore-lock']);
-      const url = `http://127.0.0.1:${number}`;
       try {
+        const url = await astroUrl(dev, number);
         await waitForPage(dev, url + '/', 'Rechtstexte im Astro-Projekt');
         assert.equal(mock.calls.length, 0);
         try {
@@ -359,11 +388,11 @@ const wrong: number = content.languages;
         mock.reset();
         const number = await port();
         const dev = astro(kind, ['dev', '--host', '127.0.0.1', '--port', String(number), '--ignore-lock']);
-        const url = `http://127.0.0.1:${number}`;
         let gate;
         let pendingPages = [];
         let stage = 'readiness';
         try {
+          const url = await astroUrl(dev, number);
           await waitForPage(dev, url + '/', 'Rechtstexte im Astro-Projekt');
           assert.equal(mock.calls.length, 0);
           stage = 'parallele Seiten mit Mock-Gate';
@@ -400,7 +429,7 @@ const wrong: number = content.languages;
           }
           secretFree(dev.output());
         } catch (error) {
-          error.message += `\nStart ${start + 1}, Phase: ${stage}\n${dev.output()}\nMock-Dokumentabrufe: ${JSON.stringify(mock.calls.map((call) => call.type))}`;
+          error.message += `\nStart ${start + 1}, Phase: ${stage}\n${redact(dev.output())}\nMock-Dokumentabrufe: ${JSON.stringify(mock.calls.map((call) => call.type))}`;
           throw error;
         } finally {
           gate?.release();
@@ -411,6 +440,24 @@ const wrong: number = content.languages;
       }
     });
   }
+
+  // Regression: a taken port made Vite move on while the test polled the old one for 60 s.
+  for (const kind of ['static', 'cloudflare']) await runCase(`${kind}: belegter Port führt zur tatsächlich gemeldeten Adresse`, async () => {
+    mock.reset();
+    const blocker = createServer((socket) => socket.destroy());
+    await new Promise((resolve, reject) => { blocker.once('error', reject); blocker.listen(0, '127.0.0.1', resolve); });
+    const number = blocker.address().port;
+    const dev = astro(kind, ['dev', '--host', '127.0.0.1', '--port', String(number), '--ignore-lock']);
+    try {
+      const url = await astroUrl(dev, number);
+      assert.notEqual(Number(new URL(url).port), number);
+      await waitForPage(dev, url + '/', 'Rechtstexte im Astro-Projekt');
+      secretFree(dev.output());
+    } finally {
+      await dev.stop();
+      await new Promise((resolve) => blocker.close(resolve));
+    }
+  });
 
   for (const kind of targets) await runCase(`${kind}: Seiten ohne prerender liefern Rechtstexte ohne Runtime-Abruf`, async () => {
     const originals = new Map();
@@ -438,9 +485,10 @@ const wrong: number = content.languages;
         ? command(process.execPath, ['dist/server/entry.mjs'], dirs[kind], { ...keyless, HOST: '127.0.0.1', PORT: String(number) })
         : astro(kind, ['preview', '--host', '127.0.0.1', '--port', String(number), '--ignore-lock'], keyless);
       try {
-        await waitForPage(server, `http://127.0.0.1:${number}/`, 'Rechtstexte im Astro-Projekt');
+        const url = kind === 'ssr' ? `http://127.0.0.1:${number}` : await astroUrl(server, number);
+        await waitForPage(server, url + '/', 'Rechtstexte im Astro-Projekt');
         for (const [pathname, html, lang] of legalPages) {
-          const result = await request(`http://127.0.0.1:${number}${pathname}`);
+          const result = await request(url + pathname);
           assert.equal(result.status, 200, `${pathname}\n${server.output()}`);
           assert.ok(result.body.includes(html));
           assert.ok(result.body.includes(`class="legal-text" lang="${lang}"`));
