@@ -37,18 +37,22 @@ Der Developer-Key (Plugin-Key) steht in `src/plugin-key.ts` und ist im veröffen
 
 ## Kompatibilität und Prüfung
 
-Zielbereich: Astro `^6.0.0 || ^7.4.2`, Vite `^7.3.1 || ^8.3.5` und Node `^22.23.4 || ^24.0.0`. Die Entwicklungsabhängigkeiten (und damit `npm test` lokal) verwenden Astro 7.4.2, Vite 8.3.5, `@astrojs/node` 11.1.9, `@astrojs/cloudflare` 14.4.2, Wrangler 4.153.0 und `@astrojs/check` 0.9.12.
+Zielbereich: Astro `^6.0.0 || ^7.4.2`, Vite `^7.3.1 || ^8.3.5` und Node `^22.23.4 || ^24.0.0`. Die Entwicklungsabhängigkeiten (und damit `npm test` lokal) verwenden Astro 7.5.3, Vite 8.4.5, `@astrojs/node` 11.2.2, `@astrojs/cloudflare` 15.0.0, `cf` 1.3.0 und `@astrojs/check` 0.9.12.
 
-TypeScript bleibt auf der aktuellen kompatiblen 6.x-Linie (6.0.3). `@astrojs/check` 0.9.12 unterstützt laut Peer-Abhängigkeit nur TypeScript 5 und 6; ein Wechsel auf TypeScript 7 setzt dessen Unterstützung voraus. Die Node-Typen bleiben auf der Node-24-Linie. Die CI prüft Node 22.23.4 und 24.22.1 jeweils mit Astro 7 (Lockfile-Stand) sowie mit Astro 6.0.0 und 6.4.8 über die Versionsvorgaben unten:
+TypeScript bleibt auf der aktuellen kompatiblen 6.x-Linie (6.0.3). `@astrojs/check` 0.9.12 unterstützt laut Peer-Abhängigkeit nur TypeScript 5 und 6; ein Wechsel auf TypeScript 7 setzt dessen Unterstützung voraus. Die Node-Typen bleiben auf der Node-24-Linie. Die CI prüft Node 22.23.4 und 24.22.1 jeweils mit Astro 7 (Lockfile-Stand) sowie mit den folgenden Versionsvorgaben, jeweils mit Wrangler 4.176.2:
 
 | Astro | Vite | `@astrojs/node` | `@astrojs/cloudflare` |
 | --- | --- | --- | --- |
 | 6.0.0 | 7.3.1 | 10.0.0 | 13.0.0 |
 | 6.4.8 | 7.3.7 | 10.1.4 | 13.7.0 |
+| 7.4.2 | 8.3.5 | 11.1.9 | 14.4.2 |
+| 7.5.3 | 8.4.5 | 11.2.2 | 14.4.11 |
 
-Die Adapter sind für Nutzer optional und nur Teil des Teststacks. Die Versionen stehen in `.github/workflows/ci.yml`; bei neuen Astro-6-Versionen dort und hier anpassen.
+Der Cloudflare-Adapter 15 verlangt Astro ab 7.5.0, verwendet `cf` statt Wrangler, liest `cloudflare.config.ts` und schreibt nach `.cloudflare/output/v1/`. Die Adapter 13 und 14 verwenden `wrangler.jsonc` und `dist/`. Der Integrationstest wählt Konfiguration und Ausgabeordner nach der Adapter-Version; beide Konfigurationen liegen in `examples/cloudflare/`.
 
-Ein npm-Override hebt indirekte `undici`-7.x-Abhängigkeiten auf mindestens 7.30.1 an. Der aktuelle Cloudflare-Stack zieht über Miniflare noch 7.29.1 mit, das unter anderem von [GHSA-xjj6-f33q-929c](https://github.com/nodejs/undici/security/advisories/GHSA-xjj6-f33q-929c) betroffen ist. Die unabhängigen Testprojekte übernehmen denselben Override. Sobald Cloudflare durchgängig korrigierte Versionen verwendet, kann er nach erneuter Audit- und Integrationsprüfung entfernt werden.
+Die Adapter sind für Nutzer optional und nur Teil des Teststacks. Die Versionen stehen in `.github/workflows/ci.yml`; bei neuen Versionen dort und hier anpassen.
+
+Ein npm-Override hebt indirekte `undici`-7.x-Abhängigkeiten auf mindestens 7.30.1 an. Das betrifft die Testläufe mit Adapter 13 und 14, die über Wrangler und Miniflare noch `undici` 7.x mitbringen; ältere Stände sind unter anderem von [GHSA-xjj6-f33q-929c](https://github.com/nodejs/undici/security/advisories/GHSA-xjj6-f33q-929c) betroffen. Der Stack mit Adapter 15 enthält kein `undici` 7.x mehr. Die unabhängigen Testprojekte übernehmen denselben Override. Sobald die Adapter 13 und 14 nicht mehr getestet werden, kann er nach erneuter Audit- und Integrationsprüfung entfernt werden.
 
 Die automatisierten Tests decken insbesondere Folgendes ab:
 
@@ -68,7 +72,7 @@ Zum Test einer anderen Astro-Version (zum Beispiel Astro 6) können ausschließl
 RECHTSTEXTE_TEST_ASTRO_VERSION=7.4.2 \
 RECHTSTEXTE_TEST_ADAPTER_VERSION=11.1.9 \
 RECHTSTEXTE_TEST_CLOUDFLARE_VERSION=14.4.2 \
-RECHTSTEXTE_TEST_WRANGLER_VERSION=4.153.0 \
+RECHTSTEXTE_TEST_WRANGLER_VERSION=4.176.2 \
 RECHTSTEXTE_TEST_VITE_VERSION=8.3.5 \
 fnm exec --using 22.23.4 npm run test:integration
 ```
@@ -80,8 +84,11 @@ RECHTSTEXTE_TEST_ASTRO_VERSION=6.0.0 \
 RECHTSTEXTE_TEST_VITE_VERSION=7.3.1 \
 RECHTSTEXTE_TEST_ADAPTER_VERSION=10.0.0 \
 RECHTSTEXTE_TEST_CLOUDFLARE_VERSION=13.0.0 \
+RECHTSTEXTE_TEST_WRANGLER_VERSION=4.176.2 \
 npm run test:integration
 ```
+
+Für die Cloudflare-Adapter 13 und 14 ist `RECHTSTEXTE_TEST_WRANGLER_VERSION` erforderlich, weil Wrangler nicht mehr im Root-Projekt installiert ist. Für andere `cf`-Versionen gibt es `RECHTSTEXTE_TEST_CF_VERSION`.
 
 Vite muss zur Astro-Version passen (Astro 6: Vite 7, Astro 7: Vite 8), sonst scheitert die Installation an den Peer-Abhängigkeiten.
 
