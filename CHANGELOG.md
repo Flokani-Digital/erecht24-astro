@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0 (2026-12-22)
+
+- Node 26 (LTS) wird zusätzlich zu Node 22 und 24 unterstützt (`engines`: `^22.23.4 || ^24.0.0 || ^26.0.0`). Die CI prüft Node 22.23.4, 24.24.0 und 26.15.1.
+- Cloudflare-Adapter 15 (`@astrojs/cloudflare`, ab Astro 7.5.0) ist zusätzlich zu 13 und 14 getestet.
+- Der Quellcode des Pakets und die Peer-Abhängigkeiten blieben unverändert.
+
 ## 0.1.1 (2026-11-10)
 
 - README: Badges für npm-Version, CI und Lizenz.
