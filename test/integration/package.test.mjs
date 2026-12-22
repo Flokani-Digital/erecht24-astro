@@ -59,6 +59,8 @@ function command(binary, args, cwd, env = cleanEnv) {
     child.once('error', (error) => { cleanup(); reject(error); });
     child.once('close', (code) => { cleanup(); resolve({ code, output }); });
   });
+  // Servers may fail before stop() awaits the original promise.
+  done.catch(() => {});
   return { child, startedAt, done, stop: async () => { stop(); await done; }, output: () => output, exited: () => exited };
 }
 
@@ -311,8 +313,8 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
   const assertCalls = () => {
     assert.deepEqual(mock.calls.map((call) => call.type).sort(), allTypes);
     for (const call of mock.calls) {
-      assert.equal(call.headers['erecht24-api-key'], apiKey);
-      assert.equal(call.headers['erecht24-plugin-key'], pluginKey);
+      assert.ok(call.headers['erecht24-api-key'] === apiKey, 'erecht24-api-key');
+      assert.ok(call.headers['erecht24-plugin-key'] === pluginKey, 'erecht24-plugin-key');
     }
   };
   const successfulBuild = async (kind, variables = env, args = []) => {
@@ -466,16 +468,27 @@ const wrong: number = content.languages;
     mock.reset();
     // Vite only searches upwards.
     const blocker = await reservePort(65535 - 10);
-    const number = blocker.address().port;
-    const dev = astro(kind, ['dev', '--host', '127.0.0.1', '--port', String(number), '--ignore-lock']);
+    let dev;
+    let failure;
     try {
+      const number = blocker.address().port;
+      dev = astro(kind, ['dev', '--host', '127.0.0.1', '--port', String(number), '--ignore-lock']);
       const url = await astroUrl(dev, number);
       assert.notEqual(Number(new URL(url).port), number);
       await waitForPage(dev, url + '/', 'Rechtstexte im Astro-Projekt');
       secretFree(dev.output());
+    } catch (error) {
+      failure = error;
+      throw error;
     } finally {
-      await dev.stop();
-      await new Promise((resolve) => blocker.close(resolve));
+      try {
+        await dev?.stop();
+      } catch (error) {
+        if (!failure) throw error;
+        throw new AggregateError([failure, error], `${failure.message}\nDev-Server: ${error.message}`);
+      } finally {
+        await new Promise((resolve) => blocker.close(resolve));
+      }
     }
   });
 

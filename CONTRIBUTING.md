@@ -77,7 +77,7 @@ Die automatisierten Tests decken insbesondere Folgendes ab:
 
 - Unveränderte DE-/EN-Inhalte in statischen Seiten sowie in vorgerenderten Node-SSR- und Cloudflare-Seiten.
 - Installation aus dem tatsächlichen NPM-Archiv, Komponentenexport und Typ-Injektion mit `astro check` (TypeScript 6) sowie ab Astro 7 mit TypeScript 7 und `ts-content-mapper`.
-- Einen Abruf pro Dokument, gemeinsame laufende Dev-Anfragen, Cache-Erhalt über HMR und einen frischen Abruf nach echtem Serverneustart.
+- Einen Abruf pro Dokument, gemeinsame laufende Dev-Anfragen, Cache-Erhalt nach einer Seitenänderung im laufenden Dev-Server und einen frischen Abruf nach echtem Serverneustart.
 - Einen fehlgeschlagenen Dev-Abruf (HTTP 401) über echtes HTTP mit kontrollierter Paketmeldung.
 - Erfolgreiche Ausgabe der Rechtstexte auf Seiten ohne `prerender` mit allen drei Targets, ohne API-Abrufe oder Zugangsdaten zur Laufzeit.
 - Fehler, leere Texte, Warnungen, Wiederholungen und einen hängenden HTTP-Response-Body.

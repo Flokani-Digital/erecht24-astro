@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import childProcess, { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { test } from 'node:test';
-import { announcedUrl, groupRows, portRows, redact, serverReport } from './support/diagnose.mjs';
+import { announcedUrl, groupRows, portRows, readSockets, redact, serverReport } from './support/diagnose.mjs';
 import { apiKey, pluginKey } from './support/mock-server.mjs';
 
 test('gemeldete Adresse statt angefragtem Port', () => {
@@ -34,16 +34,25 @@ test('Timeout-Bericht behält den HTTP-Fehler bei synchron verweigertem Prozesss
   assert.match(text, /Serverausgabe:\nServerfehler/);
 });
 
+test('Timeout-Bericht verwendet bei lsof-Exitcode 2 die Listener aus ss', { skip: process.platform === 'win32' }, async (t) => {
+  t.mock.method(childProcess, 'execFile', (binary, args, options, done) => {
+    if (binary === 'lsof') return done(Object.assign(new Error('lsof'), { code: 2 }), '');
+    done(null, binary === 'ss' ? 'LISTEN 0 511 127.0.0.1:45000 0.0.0.0:*' : '');
+  });
+  const text = await serverReport({
+    pid: 123, startedAt: Date.now(), exitCode: null, signalCode: null, ports: [45000], output: '',
+  });
+  assert.match(text, /LISTEN 0 511 127\.0\.0\.1:45000/);
+});
+
 test('Timeout-Bericht erfasst einen echten Prozess und Listener', { skip: process.platform === 'win32' }, async (t) => {
-  const available = (binary, args) => spawnSync(binary, args, { timeout: 5_000, stdio: 'ignore' }).status === 0;
-  if (!available('ps', ['-p', String(process.pid)])) return t.skip('ps nicht verfügbar');
+  const ps = spawnSync('ps', ['-p', String(process.pid)], { timeout: 5_000, stdio: 'ignore' });
+  if (ps.status !== 0) return t.skip('ps nicht verfügbar');
   const blocker = createServer();
   await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise((resolve) => blocker.close(resolve)));
   const { port } = blocker.address();
-  if (!available('lsof', ['-nP', `-iTCP:${port}`]) && !available('ss', ['-tanp'])) {
-    return t.skip('Portbelegung nicht abrufbar');
-  }
+  if ((await readSockets()).error) return t.skip('Portbelegung nicht abrufbar');
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', apiKey], { detached: true, stdio: 'ignore' });
   try {
     await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });

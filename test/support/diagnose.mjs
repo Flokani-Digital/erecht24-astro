@@ -18,9 +18,9 @@ export function announcedUrl(output) {
 // Diagnostics must never hide the original failure: errors become part of the text.
 function run(binary, args) {
   return new Promise((resolve) => {
-    const done = (error, stdout = '') => {
-      // lsof exits with 1 when nothing matches.
-      resolve({ stdout, error: error && typeof error.code !== 'number' ? `${binary}: ${error.code ?? error.signal ?? error.message}` : undefined });
+    const done = (error, stdout = '', stderr = '') => {
+      const noMatches = binary === 'lsof' && error?.code === 1 && !stdout.trim() && !stderr.trim();
+      resolve({ stdout, error: error && !noMatches ? `${binary}: ${error.code ?? error.signal ?? error.message}` : undefined });
     };
     try {
       childProcess.execFile(binary, args, { timeout: 5_000, maxBuffer: 16 * 1024 * 1024 }, done);
@@ -28,6 +28,11 @@ function run(binary, args) {
       done(error);
     }
   });
+}
+
+export async function readSockets() {
+  const lsof = await run('lsof', ['-nP', '-iTCP']);
+  return lsof.error ? run('ss', ['-tanp']) : lsof;
 }
 
 export function groupRows(ps, pgid) {
@@ -50,11 +55,10 @@ export async function serverReport({ pid, startedAt, exitCode, signalCode, outpu
     `Prozess ${pid}: ${exitCode === null && signalCode === null ? 'läuft' : `beendet (Code ${exitCode}, Signal ${signalCode})`}, Alter ${((Date.now() - startedAt) / 1000).toFixed(1)} s`,
   ];
   if (process.platform !== 'win32') {
-    const [ps, lsof] = await Promise.all([
+    const [ps, sockets] = await Promise.all([
       run('ps', ['-A', '-o', 'pid,ppid,pgid,stat,etime,time,args']),
-      run('lsof', ['-nP', '-iTCP']),
+      readSockets(),
     ]);
-    const sockets = lsof.error ? await run('ss', ['-tanp']) : lsof;
     const group = groupRows(ps.stdout, pid);
     const pids = group.map((line) => line.trim().split(/\s+/)[0]);
     lines.push(
