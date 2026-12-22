@@ -209,6 +209,8 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
     astro: 'RECHTSTEXTE_TEST_ASTRO_VERSION', '@astrojs/node': 'RECHTSTEXTE_TEST_ADAPTER_VERSION',
     '@astrojs/cloudflare': 'RECHTSTEXTE_TEST_CLOUDFLARE_VERSION', cf: 'RECHTSTEXTE_TEST_CF_VERSION', wrangler: 'RECHTSTEXTE_TEST_WRANGLER_VERSION', vite: 'RECHTSTEXTE_TEST_VITE_VERSION',
   };
+  // Users do not have the svgo override: test projects must resolve what svgo itself requests.
+  const { svgo: _rootOnly, ...inheritedOverrides } = rootPackage.overrides;
   const hasOverrides = Object.values(overrides).some((name) => process.env[name]);
   for (const kind of targets) {
     const directory = dirs[kind] = join(work, kind);
@@ -227,7 +229,7 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
     if (kind === 'static') for (const name of ['typescript-7', '@astrojs/ts-content-mapper']) dependencies[name] = rootPackage.devDependencies[name];
     const project = {
       name: `erecht24-test-${kind}`, private: true, type: 'module', dependencies,
-      overrides: rootPackage.overrides,
+      overrides: inheritedOverrides,
     };
     await writeFile(join(directory, 'package.json'), JSON.stringify(project));
     if (!hasOverrides) {
@@ -242,6 +244,9 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
     // Allow missing metadata/packages to be fetched even without version overrides.
     const installed = await command('npm', ['install', '--prefer-offline', '--ignore-scripts', '--no-audit', '--no-fund'], directory).done;
     assert.equal(installed.code, 0, installed.output);
+    // The copied root lockfile must not leak versions that only the root override allows (npm ls fails on invalid ranges).
+    const selectors = await command('npm', ['ls', 'css-select', 'css-what'], directory).done;
+    assert.equal(selectors.code, 0, selectors.output);
     await installedLinks(join(directory, 'node_modules/@flokani.digital/erecht24-astro'));
     // Make the tested stack visible and fail if an override was not honoured.
     const resolved = {};
