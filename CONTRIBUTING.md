@@ -6,7 +6,7 @@ Hinweise für alle, die am Paket `@flokani.digital/erecht24-astro` arbeiten. Die
 
 ## Lokal entwickeln
 
-Wir verwenden **Node.js 24 LTS**, im Projekt festgelegt auf **24.22.1**. `fnm` liest diese Version aus `.node-version`. Die globale Standardversion muss dafür nicht geändert werden.
+Wir verwenden **Node.js 24 LTS**, im Projekt festgelegt auf **24.24.0**. `fnm` liest diese Version aus `.node-version`. Die globale Standardversion muss dafür nicht geändert werden.
 
 ```sh
 fnm install
@@ -37,9 +37,9 @@ Der Developer-Key (Plugin-Key) steht in `src/plugin-key.ts` und ist im veröffen
 
 ## Kompatibilität und Prüfung
 
-Zielbereich: Astro `^6.0.0 || ^7.4.2`, Vite `^7.3.1 || ^8.3.5` und Node `^22.23.4 || ^24.0.0`. Die Entwicklungsabhängigkeiten (und damit `npm test` lokal) verwenden Astro 7.5.3, Vite 8.4.5, `@astrojs/node` 11.2.2, `@astrojs/cloudflare` 15.0.0, `cf` 1.3.0 und `@astrojs/check` 0.9.12.
+Zielbereich: Astro `^6.0.0 || ^7.4.2`, Vite `^7.3.1 || ^8.3.5` und Node `^22.23.4 || ^24.0.0 || ^26.0.0`. Die Entwicklungsabhängigkeiten (und damit `npm test` lokal) verwenden Astro 7.5.3, Vite 8.4.5, `@astrojs/node` 11.2.2, `@astrojs/cloudflare` 15.0.0, `cf` 1.3.0 und `@astrojs/check` 0.9.12.
 
-TypeScript bleibt auf der aktuellen kompatiblen 6.x-Linie (6.0.3). `@astrojs/check` 0.9.12 unterstützt laut Peer-Abhängigkeit nur TypeScript 5 und 6; ein Wechsel auf TypeScript 7 setzt dessen Unterstützung voraus. Die Node-Typen bleiben auf der Node-24-Linie. Die CI prüft Node 22.23.4 und 24.22.1 jeweils mit Astro 7 (Lockfile-Stand) sowie mit den folgenden Versionsvorgaben, jeweils mit Wrangler 4.176.2:
+TypeScript bleibt auf der aktuellen kompatiblen 6.x-Linie (6.0.3). `@astrojs/check` 0.9.12 unterstützt laut Peer-Abhängigkeit nur TypeScript 5 und 6; ein Wechsel auf TypeScript 7 setzt dessen Unterstützung voraus. Die Node-Typen bleiben auf der Node-24-Linie, damit keine Funktionen neuerer Node-Versionen in den Code gelangen. Die CI prüft Node 22.23.4, 24.24.0 und 26.15.1 jeweils mit Astro 7 (Lockfile-Stand) sowie mit den folgenden Versionsvorgaben, jeweils mit Wrangler 4.176.2:
 
 | Astro | Vite | `@astrojs/node` | `@astrojs/cloudflare` |
 | --- | --- | --- | --- |
@@ -50,7 +50,7 @@ TypeScript bleibt auf der aktuellen kompatiblen 6.x-Linie (6.0.3). `@astrojs/che
 
 Der Cloudflare-Adapter 15 verlangt Astro ab 7.5.0, verwendet `cf` statt Wrangler, liest `cloudflare.config.ts` und schreibt nach `.cloudflare/output/v1/`. Die Adapter 13 und 14 verwenden `wrangler.jsonc` und `dist/`. Der Integrationstest wählt Konfiguration und Ausgabeordner nach der Adapter-Version; beide Konfigurationen liegen in `examples/cloudflare/`.
 
-Die Adapter sind für Nutzer optional und nur Teil des Teststacks. Die Versionen stehen in `.github/workflows/ci.yml`; bei neuen Versionen dort und hier anpassen.
+Die Adapter sind für Nutzer optional und nur Teil des Teststacks. Die Versionen stehen in `.github/workflows/ci.yml`; bei neuen Versionen dort und hier anpassen. Pflicht-Check für `main` ist nur der Sammel-Job „CI bestanden“; er wird nur grün, wenn alle Matrix-Jobs erfolgreich sind.
 
 Ein npm-Override hebt indirekte `undici`-7.x-Abhängigkeiten auf mindestens 7.30.1 an. Das betrifft die Testläufe mit Adapter 13 und 14, die über Wrangler und Miniflare noch `undici` 7.x mitbringen; ältere Stände sind unter anderem von [GHSA-xjj6-f33q-929c](https://github.com/nodejs/undici/security/advisories/GHSA-xjj6-f33q-929c) betroffen. Der Stack mit Adapter 15 enthält kein `undici` 7.x mehr. Die unabhängigen Testprojekte übernehmen denselben Override. Sobald die Adapter 13 und 14 nicht mehr getestet werden, kann er nach erneuter Audit- und Integrationsprüfung entfernt werden.
 
