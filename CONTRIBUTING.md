@@ -21,8 +21,8 @@ Die Demo ist unter `http://127.0.0.1:4337/` erreichbar. Sie verwendet ausschlie�
 
 | Befehl | Zweck |
 |---|---|
-| `npm run build` | TypeScript-Paket nach `dist/` kompilieren |
-| `npm run check` | TypeScript prüfen |
+| `npm run build` | Paket mit TypeScript 7 nach `dist/` kompilieren |
+| `npm run check` | Paket mit TypeScript 7 prüfen |
 | `npm test` | API-, Inhalts-, Konfigurations-, Retry- und Timeout-Tests |
 | `npm run test:integration` | Paketarchiv installieren; Astro-Builds, Befehle, Umgebungsvariablen und Ausgaben prüfen |
 | `npm run test:live` | Optional: echte eRecht24-API abfragen. Verwendet die öffentlichen Demo-Schlüssel aus der OpenAPI-Beschreibung, **nicht** die eigenen Schlüssel aus `.env` |
@@ -39,7 +39,16 @@ Der Developer-Key (Plugin-Key) steht in `src/plugin-key.ts` und ist im veröffen
 
 Zielbereich: Astro `^6.0.0 || ^7.4.2`, Vite `^7.3.1 || ^8.3.5` und Node `^22.23.4 || ^24.0.0 || ^26.0.0`. Die Entwicklungsabhängigkeiten (und damit `npm test` lokal) verwenden Astro 7.5.3, Vite 8.4.5, `@astrojs/node` 11.2.2, `@astrojs/cloudflare` 15.0.0, `cf` 1.3.0 und `@astrojs/check` 0.9.12.
 
-TypeScript bleibt auf der aktuellen kompatiblen 6.x-Linie (6.0.3). `@astrojs/check` 0.9.12 unterstützt laut Peer-Abhängigkeit nur TypeScript 5 und 6; ein Wechsel auf TypeScript 7 setzt dessen Unterstützung voraus. Die Node-Typen bleiben auf der Node-24-Linie, damit keine Funktionen neuerer Node-Versionen in den Code gelangen. Die CI prüft Node 22.23.4, 24.24.0 und 26.15.1 jeweils mit Astro 7 (Lockfile-Stand) sowie mit den folgenden Versionsvorgaben, jeweils mit Wrangler 4.176.2:
+Im Projekt sind zwei TypeScript-Versionen installiert:
+
+- **TypeScript 7** (`typescript-7`, ein npm-Alias auf `typescript` 7.1.2) kompiliert und prüft das Paket mit `npm run build` und `npm run check`. Die Skripte rufen es über den Pfad auf, weil `tsc` in `node_modules/.bin` zu TypeScript 6 gehört.
+- **TypeScript 6** (`typescript`, 6.0.3) verwendet `astro check` in den Testprojekten. `@astrojs/check` 0.9.12 unterstützt nur TypeScript 5 und 6 und bricht unter TypeScript 7 ab. Ohne den Alias entstünde deshalb ein Peer-Konflikt.
+
+Für Projekte mit TypeScript 7 prüft der Integrationstest im statischen Testprojekt zusätzlich die Typ-Injektion und `LegalText.astro` mit `@astrojs/ts-content-mapper` 0.2.1 (`tsc --noEmit --runExternalCode`), einschließlich einer Gegenprobe mit falschen Typen. Astro bezeichnet diesen Weg noch als experimentell; die Version ist deshalb exakt festgelegt und nur Entwicklungsabhängigkeit. Mit Astro 6 entfällt diese Prüfung, weil dort bereits Astros eigene `Font.astro` unter dem Content Mapper einen Typfehler meldet. Sobald `@astrojs/check` TypeScript 7 unterstützt oder durch den Content Mapper abgelöst ist, können der Alias und TypeScript 6 entfallen.
+
+Die Versionen von `@emnapi/core` und `@emnapi/runtime` müssen im Lockfile zusammenpassen, sonst bricht `astro check` mit `convertToTsx is not a function` ab. Deshalb nach jedem Dependency-Update `npm run test:integration` ohne Versionsvorgaben ausführen.
+
+Die Node-Typen bleiben auf der Node-24-Linie, damit keine Funktionen neuerer Node-Versionen in den Code gelangen. Die CI prüft Node 22.23.4, 24.24.0 und 26.15.1 jeweils mit Astro 7 (Lockfile-Stand) sowie mit den folgenden Versionsvorgaben, jeweils mit Wrangler 4.176.2:
 
 | Astro | Vite | `@astrojs/node` | `@astrojs/cloudflare` |
 | --- | --- | --- | --- |
@@ -57,7 +66,7 @@ Ein npm-Override hebt indirekte `undici`-7.x-Abhängigkeiten auf mindestens 7.30
 Die automatisierten Tests decken insbesondere Folgendes ab:
 
 - Unveränderte DE-/EN-Inhalte in statischen Seiten sowie in vorgerenderten Node-SSR- und Cloudflare-Seiten.
-- Installation aus dem tatsächlichen NPM-Archiv, Komponentenexport und Typ-Injektion mit `astro check`.
+- Installation aus dem tatsächlichen NPM-Archiv, Komponentenexport und Typ-Injektion mit `astro check` (TypeScript 6) sowie ab Astro 7 mit TypeScript 7 und `ts-content-mapper`.
 - Einen Abruf pro Dokument, gemeinsame laufende Dev-Anfragen, Cache-Erhalt über HMR und einen frischen Abruf nach echtem Serverneustart.
 - Einen fehlgeschlagenen Dev-Abruf (HTTP 401) über echtes HTTP mit kontrollierter Paketmeldung.
 - Erfolgreiche Ausgabe der Rechtstexte auf Seiten ohne `prerender` mit allen drei Targets, ohne API-Abrufe oder Zugangsdaten zur Laufzeit.
