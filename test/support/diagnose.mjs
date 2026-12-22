@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import childProcess from 'node:child_process';
 import { apiKey, pluginKey } from './mock-server.mjs';
 
 const ansi = /\u001b\[[0-9;]*m/g;
@@ -18,10 +18,15 @@ export function announcedUrl(output) {
 // Diagnostics must never hide the original failure: errors become part of the text.
 function run(binary, args) {
   return new Promise((resolve) => {
-    execFile(binary, args, { timeout: 5_000, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => {
+    const done = (error, stdout = '') => {
       // lsof exits with 1 when nothing matches.
       resolve({ stdout, error: error && typeof error.code !== 'number' ? `${binary}: ${error.code ?? error.signal ?? error.message}` : undefined });
-    });
+    };
+    try {
+      childProcess.execFile(binary, args, { timeout: 5_000, maxBuffer: 16 * 1024 * 1024 }, done);
+    } catch (error) {
+      done(error);
+    }
   });
 }
 
