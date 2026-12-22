@@ -30,9 +30,9 @@ test('Timeout-Bericht nennt Zustand, Alter und Portbelegung ohne Zugangsschlüss
     await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
     const text = await serverReport({
       pid: child.pid, startedAt: Date.now() - 60_000, exitCode: child.exitCode, signalCode: child.signalCode,
-      output: `Fehler ${apiKey} ${pluginKey}`, ports: [port], lastAttempt: 'fetch failed (ECONNREFUSED)',
+      output: `Fehler ${apiKey} ${pluginKey}`, ports: [port], lastError: 'fetch failed (ECONNREFUSED)',
     });
-    assert.match(text, /Letzter Abruf: fetch failed \(ECONNREFUSED\)/);
+    assert.match(text, /Letzter Abruffehler: fetch failed \(ECONNREFUSED\)/);
     assert.match(text, new RegExp(`Prozess ${child.pid}: läuft, Alter 6\\d\\.\\d s`));
     assert.match(text, /setInterval/);
     assert.match(text, new RegExp(`127\\.0\\.0\\.1:${port}`));
@@ -43,4 +43,21 @@ test('Timeout-Bericht nennt Zustand, Alter und Portbelegung ohne Zugangsschlüss
     await new Promise((resolve) => blocker.close(resolve));
   }
   assert.equal(redact('ohne Schlüssel'), 'ohne Schlüssel');
+});
+
+test('Timeout-Bericht behält HTTP-Befund und Abruffehler und kürzt lange Logs ohne Schlüsselreste', async () => {
+  const log = Array.from({ length: 700 }, (_, i) => `Zeile ${i + 1}`);
+  log[19] += ` ${apiKey}`;
+  log[680] = `${pluginKey} ${log[680]}`;
+  const text = await serverReport({
+    pid: process.pid, startedAt: Date.now(), exitCode: null, signalCode: null, ports: [9229],
+    output: log.join('\n') + '\n', lastResponse: 'HTTP 200, Marker fehlt', lastError: 'HTTP-Deadline',
+  });
+  assert.match(text, /Letzte HTTP-Antwort: HTTP 200, Marker fehlt/);
+  assert.match(text, /Letzter Abruffehler: HTTP-Deadline/);
+  assert.ok(text.split('\n').length < 100);
+  assert.match(text, /Serverausgabe:\nZeile 1\n/);
+  assert.match(text, /Zeile 20 \[ZUGANGSSCHLÜSSEL ENTFERNT\]\n… 660 Zeilen ausgelassen …\n\[ZUGANGSSCHLÜSSEL ENTFERNT\] Zeile 681/);
+  assert.match(text, /Zeile 700$/);
+  assert.ok(!text.includes(apiKey) && !text.includes(pluginKey));
 });

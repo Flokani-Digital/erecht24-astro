@@ -31,7 +31,11 @@ Die Demo ist unter `http://127.0.0.1:4337/` erreichbar. Sie verwendet ausschlie�
 
 Die Integrationstests verwenden drei getrennte Projekte unter `.test-work/`: statische Ausgabe, Node-SSR und Cloudflare mit dem standardmäßigen `workerd`-Prerendering. Sie installieren das tatsächliche Paketarchiv und starten lokale HTTP-Server. Vorher `npm ci` ausführen. NPM verwendet seinen lokalen Cache bevorzugt und darf fehlende Registry-Metadaten oder Pakete nachladen; ein vollständig vorgefüllter Cache ist nicht erforderlich. Echte eRecht24-Aufrufe sind im Testprozess gesperrt. Prozesse und Server werden auch bei Fehlern beendet. Erfolgreiche Testprojekte werden gelöscht; bei Fehlern bleiben die Artefakte unter `.test-work/` für die Diagnose erhalten.
 
-Astro-Server fragt der Test immer unter der Adresse ab, die Astro als `Local` meldet, nicht unter dem angefragten Port. Vite prüft den Port zusätzlich auf allen Netzwerkadressen und weicht auf den nächsten aus, wenn ein anderes Programm ihn verwendet. Früher fragte der Test dann 60 Sekunden lang den falschen Port ab und meldete „Server/Marker nicht erreichbar“ ohne Serverausgabe. Läuft ein Server trotzdem in den Timeout, enthält die Fehlermeldung den letzten Abruf, Prozesszustand und Alter, die Prozessgruppe, die Belegung des Ports und des Inspector-Ports 9229 sowie die Serverausgabe. Die Testschlüssel werden darin geschwärzt (`test/support/diagnose.mjs`).
+Bei parallelen Cloudflare-Tests ließ sich lokal ein Wettlauf um den Inspector-Port 9229 reproduzieren. Belegt ein anderer Prozess den Port zwischen Prüfung und Start, kann `astro preview` weiterlaufen und dauerhaft HTTP 500 liefern. Deshalb deaktiviert der Test den Inspector nur im erzeugten Cloudflare-Projekt mit `inspectorPort: false`. Ein Regressionstest prüft Build, Preview und Dev bei belegtem Port 9229.
+
+Eine weitere mögliche Erklärung für einen Timeout ist ein Wechsel des HTTP-Ports. Ist der angefragte Port belegt, kann Vite auf den nächsten ausweichen. Der Test verwendet daher die von Astro als `Local` gemeldete Adresse. Warum `astro dev` mit Astro 7.4.2 in einem CI-Lauf den Timeout erreichte, ist weiterhin ungeklärt.
+
+Bei einem Timeout nennt der Test die letzte HTTP-Antwort und den letzten Abruffehler getrennt. Der Bericht enthält Prozesszustand und Alter, unter macOS und Linux auch die Prozessgruppe und die Belegung von HTTP-Port und Port 9229. Bei langer Serverausgabe zeigt er Anfang und Ende. Die Testschlüssel werden vor dem Kürzen geschwärzt (`test/support/diagnose.mjs`).
 
 ## Schlüssel
 
@@ -105,7 +109,7 @@ Für die Cloudflare-Adapter 13 und 14 ist `RECHTSTEXTE_TEST_WRANGLER_VERSION` er
 
 Vite muss zur Astro-Version passen (Astro 6: Vite 7, Astro 7: Vite 8), sonst scheitert die Installation an den Peer-Abhängigkeiten.
 
-Ohne diese Variablen verwenden die Testprojekte die im Root-Projekt installierten Versionen und übernehmen dessen Lockfile. Die Overrides gelten nur für die Testprojekte und ändern die Paketabhängigkeiten nicht. Die Mindestversionsprüfung verwendet Node 22.23.4 und die oben angegebenen Astro-, Adapter-, Wrangler- und Vite-Versionen.
+Ohne diese Variablen verwenden die Testprojekte die im Root-Projekt installierten Versionen und dessen Lockfile als Ausgangspunkt. Von den npm-Overrides übernehmen sie nur den für `undici`. Die Versionsvorgaben per Umgebungsvariable gelten nur für die Testprojekte und ändern die Paketabhängigkeiten nicht. Die Mindestversionsprüfung verwendet Node 22.23.4 und die oben angegebenen Astro-, Adapter-, Wrangler- und Vite-Versionen.
 
 Alle API- und Adapterprüfungen verwenden künstliche Rechtstexte und lokale Server.
 

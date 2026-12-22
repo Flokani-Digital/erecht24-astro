@@ -95,12 +95,11 @@ async function until(check, timeout, description) {
   assert.fail(typeof description === 'function' ? await description() : description);
 }
 
-function report(server, url, lastAttempt) {
+function report(server, url, lastResponse, lastError) {
   const { child, startedAt } = server;
   return serverReport({
     pid: child.pid, startedAt, exitCode: child.exitCode, signalCode: child.signalCode, output: server.output(),
-    // 9229 is the inspector port shared by all workerd instances on this machine.
-    ports: [...new Set([new URL(url).port, 9229])], lastAttempt,
+    ports: [...new Set([new URL(url).port, 9229])], lastResponse, lastError,
   });
 }
 
@@ -118,21 +117,22 @@ async function astroUrl(server, requested) {
 
 async function waitForPage(server, url, marker) {
   let body;
-  let lastAttempt;
+  let lastResponse;
+  let lastError;
   await until(async (remaining) => {
     assert.ok(!server.exited(), redact(server.output()));
     try {
       const result = await request(url, Math.min(5_000, remaining));
       body = result.body;
       const found = !marker || body.includes(marker);
-      lastAttempt = `HTTP ${result.status}${found ? '' : ', Marker fehlt'}`;
+      lastResponse = `HTTP ${result.status}${found ? '' : ', Marker fehlt'}`;
       return result.status === 200 && found;
     } catch (error) {
       if (error.name === 'AssertionError') throw error;
-      lastAttempt = `${error.message}${error.cause ? ` (${error.cause.code ?? error.cause.message})` : ''}`;
+      lastError = `${error.message}${error.cause ? ` (${error.cause.code ?? error.cause.message})` : ''}`;
       return false;
     }
-  }, 60_000, async () => `Server/Marker nicht erreichbar: ${url}\n${await report(server, url, lastAttempt)}`);
+  }, 60_000, async () => `Server/Marker nicht erreichbar: ${url}\n${await report(server, url, lastResponse, lastError)}`);
   return body;
 }
 
@@ -245,6 +245,11 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
     await mkdir(directory);
     let config = await readFile(join(root, 'examples', kind, 'astro.config.mjs'), 'utf8');
     config = config.replace("../static/src/", './src/').replace("trailingSlash: 'always',", "trailingSlash: 'always', vite: { server: { hmr: false } },");
+    if (kind === 'cloudflare') {
+      const isolated = config.replace('adapter: cloudflare()', 'adapter: cloudflare({ inspectorPort: false })');
+      assert.notEqual(isolated, config, 'Cloudflare-Inspector im Testprojekt nicht deaktiviert');
+      config = isolated;
+    }
     await writeFile(join(directory, 'astro.config.mjs'), config);
     await cp(join(root, 'examples', kind, 'tsconfig.json'), join(directory, 'tsconfig.json'));
     if (kind === 'cloudflare') await cp(join(root, 'examples/cloudflare', cloudflareConfig), join(directory, cloudflareConfig));
@@ -429,7 +434,8 @@ const wrong: number = content.languages;
           }
           secretFree(dev.output());
         } catch (error) {
-          error.message += `\nStart ${start + 1}, Phase: ${stage}\n${redact(dev.output())}\nMock-Dokumentabrufe: ${JSON.stringify(mock.calls.map((call) => call.type))}`;
+          const log = error.message.includes('\nServerausgabe:') ? '' : `\n${redact(dev.output())}`;
+          error.message += `\nStart ${start + 1}, Phase: ${stage}${log}\nMock-Dokumentabrufe: ${JSON.stringify(mock.calls.map((call) => call.type))}`;
           throw error;
         } finally {
           gate?.release();
@@ -456,6 +462,35 @@ const wrong: number = content.languages;
     } finally {
       await dev.stop();
       await new Promise((resolve) => blocker.close(resolve));
+    }
+  });
+
+  await runCase('cloudflare: Build, Preview und Dev bei belegtem Inspector-Port 9229', async () => {
+    const blocker = createServer((socket) => socket.destroy());
+    try {
+      await new Promise((resolve, reject) => {
+        blocker.once('error', (error) => error.code === 'EADDRINUSE' ? resolve() : reject(error));
+        blocker.listen(9229, '127.0.0.1', resolve);
+      });
+      await successfulBuild('cloudflare');
+      for (const cmd of ['preview', 'dev']) {
+        if (cmd === 'dev') await rm(buildDir('cloudflare'), { recursive: true, force: true });
+        mock.reset();
+        const number = await port();
+        const server = astro('cloudflare', [cmd, '--host', '127.0.0.1', '--port', String(number), '--ignore-lock'], cmd === 'preview' ? keyless : env);
+        try {
+          const url = await astroUrl(server, number);
+          await waitForPage(server, url + '/', 'Rechtstexte im Astro-Projekt');
+          const page = await request(url + '/impressum/');
+          assert.equal(page.status, 200, redact(server.output()));
+          assert.ok(page.body.includes(texts.imprint.html_de));
+          if (cmd === 'preview') assert.equal(mock.calls.length, 0);
+          else assertCalls();
+          secretFree(server.output());
+        } finally { await server.stop(); }
+      }
+    } finally {
+      if (blocker.listening) await new Promise((resolve) => blocker.close(resolve));
     }
   });
 

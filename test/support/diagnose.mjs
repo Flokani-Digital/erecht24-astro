@@ -38,9 +38,10 @@ export function portRows(listing, ports, pids) {
 }
 
 /** Process state, age and port usage of a server started by the test in its own process group. */
-export async function serverReport({ pid, startedAt, exitCode, signalCode, output, ports, lastAttempt }) {
+export async function serverReport({ pid, startedAt, exitCode, signalCode, output, ports, lastResponse, lastError }) {
   const lines = [
-    `Letzter Abruf: ${lastAttempt ?? 'keiner'}`,
+    `Letzte HTTP-Antwort: ${lastResponse ?? 'keine'}`,
+    `Letzter Abruffehler: ${lastError ?? 'keiner'}`,
     `Prozess ${pid}: ${exitCode === null && signalCode === null ? 'läuft' : `beendet (Code ${exitCode}, Signal ${signalCode})`}, Alter ${((Date.now() - startedAt) / 1000).toFixed(1)} s`,
   ];
   if (process.platform !== 'win32') {
@@ -52,12 +53,15 @@ export async function serverReport({ pid, startedAt, exitCode, signalCode, outpu
     const group = groupRows(ps.stdout, pid);
     const pids = group.map((line) => line.trim().split(/\s+/)[0]);
     lines.push(
-      'Prozessgruppe (pid ppid pgid stat alter cpu befehl):', ...(group.length ? group.map((line) => line.slice(0, 300)) : [ps.error ?? 'keine Prozesse']),
+      'Prozessgruppe (pid ppid pgid stat alter cpu befehl):', ...(group.length ? group.slice(0, 10).map((line) => redact(line).slice(0, 300)) : [ps.error ?? 'keine Prozesse']),
       `Ports ${ports.join(', ')} und Listener der Gruppe:`,
     );
     const rows = portRows(sockets.stdout, ports, pids);
     lines.push(...(rows.length ? rows.slice(0, 40) : [sockets.error ?? 'keine Einträge']));
   }
-  lines.push('Serverausgabe:', output || '(leer)');
+  // Redact before truncating so no part of a key survives at the cut.
+  const log = redact(output || '(leer)').trimEnd().split(/\r?\n/);
+  if (log.length > 40) log.splice(20, log.length - 40, `… ${log.length - 40} Zeilen ausgelassen …`);
+  lines.push('Serverausgabe:', ...log);
   return redact(lines.join('\n'));
 }
