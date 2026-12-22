@@ -223,6 +223,8 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
     const dependencies = { '@flokani.digital/erecht24-astro': `file:${join(work, pack.filename)}` };
     const names = ['astro', '@astrojs/check', 'typescript', 'vite', ...(kind === 'ssr' ? ['@astrojs/node'] : kind === 'cloudflare' ? ['@astrojs/cloudflare', cf15 ? 'cf' : 'wrangler'] : [])];
     for (const name of names) dependencies[name] = process.env[overrides[name]] || JSON.parse(await readFile(join(root, 'node_modules', name, 'package.json'), 'utf8')).version;
+    // astro check needs TypeScript 5/6; TypeScript 7 is installed next to it under an alias.
+    if (kind === 'static') for (const name of ['typescript-7', '@astrojs/ts-content-mapper']) dependencies[name] = rootPackage.devDependencies[name];
     const project = {
       name: `erecht24-test-${kind}`, private: true, type: 'module', dependencies,
       overrides: rootPackage.overrides,
@@ -280,6 +282,31 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
       secretFree(result.output);
     }
     assert.equal(mock.calls.length, 0);
+  });
+  const astroVersion = JSON.parse(await readFile(join(dirs.static, 'node_modules/astro/package.json'), 'utf8')).version;
+  // Astro 6 ships a Font.astro that already fails under the content mapper, independent of this package.
+  if (Number(astroVersion.split('.')[0]) < 7) t.diagnostic(`TypeScript 7 mit ts-content-mapper nicht geprüft: Astro ${astroVersion} wird davon nicht unterstützt`);
+  else await runCase('static: Typ-Injektion und LegalText.astro unter TypeScript 7 mit ts-content-mapper', async () => {
+    const tsconfig = join(dirs.static, 'tsconfig.ts7.json');
+    const probe = join(dirs.static, 'src/ts7-probe.astro');
+    const tsc = () => command(process.execPath, [join(dirs.static, 'node_modules/typescript-7/bin/tsc'), '-p', tsconfig, '--noEmit', '--runExternalCode', '--pretty', 'false'], dirs.static, keyless).done;
+    await writeFile(tsconfig, JSON.stringify({ extends: './tsconfig.json', contentMappers: [{ package: '@astrojs/ts-content-mapper', extensions: ['.astro'] }] }));
+    try {
+      const valid = await tsc();
+      assert.equal(valid.code, 0, valid.output);
+      // Wrong usage must fail, otherwise a mapper without effect would pass too.
+      await writeFile(probe, `---
+import LegalText from '@flokani.digital/erecht24-astro/LegalText.astro';
+import content from 'virtual:flokani-erecht24-astro';
+const wrong: number = content.languages;
+---
+<LegalText type="falsch" />
+`);
+      const invalid = await tsc();
+      assert.notEqual(invalid.code, 0, 'Falsche Typen wurden nicht erkannt');
+      assert.match(invalid.output, /ts7-probe\.astro\(4,\d+\): error TS2322/);
+      assert.match(invalid.output, /ts7-probe\.astro\(6,\d+\): error TS2322/);
+    } finally { await rm(probe, { force: true }); await rm(tsconfig, { force: true }); }
   });
   for (const kind of targets) await runCase(`${kind}: DE/EN/Social-Media-Build und schlüsselfreie Produktion`, async () => {
     await successfulBuild(kind);
