@@ -10,6 +10,10 @@ import { apiKey, pluginKey, texts, createMockServer } from '../support/mock-serv
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const preload = join(root, 'test/support/mock-fetch.mjs');
 const targets = ['static', 'ssr', 'cloudflare'];
+// Adapter 15 replaced Wrangler with cf and writes to .cloudflare/output/v1 instead of dist.
+const cloudflareVersion = process.env.RECHTSTEXTE_TEST_CLOUDFLARE_VERSION || JSON.parse(await readFile(join(root, 'node_modules/@astrojs/cloudflare/package.json'), 'utf8')).version;
+const cf15 = Number(cloudflareVersion.split('.')[0]) >= 15;
+const cloudflareConfig = cf15 ? 'cloudflare.config.ts' : 'wrangler.jsonc';
 const allTypes = Object.keys(texts).sort();
 const legalPages = [
   ['/impressum/', texts.imprint.html_de, 'de'],
@@ -203,7 +207,7 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
   const rootPackage = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
   const overrides = {
     astro: 'RECHTSTEXTE_TEST_ASTRO_VERSION', '@astrojs/node': 'RECHTSTEXTE_TEST_ADAPTER_VERSION',
-    '@astrojs/cloudflare': 'RECHTSTEXTE_TEST_CLOUDFLARE_VERSION', wrangler: 'RECHTSTEXTE_TEST_WRANGLER_VERSION', vite: 'RECHTSTEXTE_TEST_VITE_VERSION',
+    '@astrojs/cloudflare': 'RECHTSTEXTE_TEST_CLOUDFLARE_VERSION', cf: 'RECHTSTEXTE_TEST_CF_VERSION', wrangler: 'RECHTSTEXTE_TEST_WRANGLER_VERSION', vite: 'RECHTSTEXTE_TEST_VITE_VERSION',
   };
   const hasOverrides = Object.values(overrides).some((name) => process.env[name]);
   for (const kind of targets) {
@@ -213,11 +217,11 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
     config = config.replace("../static/src/", './src/').replace("trailingSlash: 'always',", "trailingSlash: 'always', vite: { server: { hmr: false } },");
     await writeFile(join(directory, 'astro.config.mjs'), config);
     await cp(join(root, 'examples', kind, 'tsconfig.json'), join(directory, 'tsconfig.json'));
-    if (kind === 'cloudflare') await cp(join(root, 'examples/cloudflare/wrangler.jsonc'), join(directory, 'wrangler.jsonc'));
+    if (kind === 'cloudflare') await cp(join(root, 'examples/cloudflare', cloudflareConfig), join(directory, cloudflareConfig));
     // Every project owns its pages: SSR/Cloudflare never mutate the static source.
     await cp(join(root, 'examples/static/src'), join(directory, 'src'), { recursive: true });
     const dependencies = { '@flokani.digital/erecht24-astro': `file:${join(work, pack.filename)}` };
-    const names = ['astro', '@astrojs/check', 'typescript', 'vite', ...(kind === 'ssr' ? ['@astrojs/node'] : kind === 'cloudflare' ? ['@astrojs/cloudflare', 'wrangler'] : [])];
+    const names = ['astro', '@astrojs/check', 'typescript', 'vite', ...(kind === 'ssr' ? ['@astrojs/node'] : kind === 'cloudflare' ? ['@astrojs/cloudflare', cf15 ? 'cf' : 'wrangler'] : [])];
     for (const name of names) dependencies[name] = process.env[overrides[name]] || JSON.parse(await readFile(join(root, 'node_modules', name, 'package.json'), 'utf8')).version;
     const project = {
       name: `erecht24-test-${kind}`, private: true, type: 'module', dependencies,
@@ -249,7 +253,8 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
   function astro(kind, args, variables = env) {
     return command(process.execPath, ['--import', preload, join(dirs[kind], 'node_modules/astro/bin/astro.mjs'), ...args], dirs[kind], variables);
   }
-  const outputDir = (kind) => join(dirs[kind], kind === 'static' ? 'dist' : 'dist/client');
+  const buildDir = (kind) => join(dirs[kind], kind === 'cloudflare' && cf15 ? '.cloudflare/output/v1' : 'dist');
+  const outputDir = (kind) => kind === 'static' ? buildDir(kind) : join(buildDir(kind), kind === 'cloudflare' && cf15 ? 'workers/default/assets' : 'client');
   const assertCalls = () => {
     assert.deepEqual(mock.calls.map((call) => call.type).sort(), allTypes);
     for (const call of mock.calls) {
@@ -264,7 +269,7 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
     assert.equal(result.code, 0, result.output);
     assertCalls();
     await assertBuild(outputDir(kind));
-    await productionFree(join(dirs[kind], 'dist'));
+    await productionFree(buildDir(kind));
   };
 
   await runCase('sync und check ohne Zugangsdaten und API für alle Targets', async () => {
@@ -297,7 +302,7 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
 
   for (const kind of targets) {
     // workerd must execute dev modules, never serve an earlier prerendered build.
-    await rm(join(dirs[kind], 'dist'), { recursive: true, force: true });
+    await rm(buildDir(kind), { recursive: true, force: true });
     await runCase(`${kind}: Fehler 401 im Dev wird mit Paketmeldung gemeldet`, async () => {
       mock.reset('unauthorized');
       const number = await port();
@@ -384,13 +389,13 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
         originals.set(filename, original);
         await writeFile(filename, original.replace('export const prerender = true;', ''));
       }
-      await rm(join(dirs[kind], 'dist'), { recursive: true, force: true });
+      await rm(buildDir(kind), { recursive: true, force: true });
       mock.reset();
       const build = await astro(kind, ['build']).done;
       assert.equal(build.code, 0, build.output);
       assertCalls();
       secretFree(build.output);
-      await productionFree(join(dirs[kind], 'dist'));
+      await productionFree(buildDir(kind));
       if (kind === 'static') await assertBuild(outputDir(kind));
       else for (const [pathname] of legalPages) {
         await assert.rejects(readFile(join(outputDir(kind), pathname.slice(1), 'index.html')), /ENOENT/, 'SSR muss dynamisch rendern');
@@ -438,7 +443,7 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
       assert.match(fallback.output, /nicht erreichbar.*aus dem Cache verwendet/);
       assert.ok(mock.calls.length >= 3);
       await assertBuild(outputDir(kind));
-      await productionFree(join(dirs[kind], 'dist'));
+      await productionFree(buildDir(kind));
 
       // Configuration errors never fall back to the cache.
       mock.reset('unauthorized');

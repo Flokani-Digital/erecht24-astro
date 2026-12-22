@@ -30,7 +30,7 @@ Setze für Links auf diese Seiten einen abschließenden Slash und in der Astro-K
 
 Für Rechtstextseiten empfehlen wir `export const prerender = true;`, damit Astro sie bereits beim Build als HTML erzeugt. Ohne diese Angabe rendert die Komponente die beim Build geladenen Texte auch dynamisch in Node- und Cloudflare-SSR-Seiten.
 
-Die Standardkonfiguration des Cloudflare-Adapters mit `workerd` wird unterstützt. Ein Override auf `prerenderEnvironment: 'node'` ist nicht erforderlich. Die Rechtstexte werden beim Build eingebettet; in Produktion findet kein API-Abruf statt und es werden keine Zugangsdaten benötigt. Das Paket fügt Seiten oder Layouts nicht von sich aus hinzu.
+Die Standardkonfiguration des Cloudflare-Adapters mit `workerd` wird unterstützt, getestet mit `@astrojs/cloudflare` 13, 14 und 15. Version 15 setzt Astro ab 7.5.0 und eine `cloudflare.config.ts` voraus; an der Einbindung der Rechtstexte ändert sich nichts. Ein Override auf `prerenderEnvironment: 'node'` ist nicht erforderlich. Die Rechtstexte werden beim Build eingebettet; in Produktion findet kein API-Abruf statt und es werden keine Zugangsdaten benötigt. Das Paket fügt Seiten oder Layouts nicht von sich aus hinzu.
 
 ## Überschriften
 
