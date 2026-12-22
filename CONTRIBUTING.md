@@ -46,6 +46,8 @@ Im Projekt sind zwei TypeScript-Versionen installiert:
 
 Für Projekte mit TypeScript 7 prüft der Integrationstest im statischen Testprojekt zusätzlich die Typ-Injektion und `LegalText.astro` mit `@astrojs/ts-content-mapper` 0.2.1 (`tsc --noEmit --runExternalCode`), einschließlich einer Gegenprobe mit falschen Typen. Astro bezeichnet diesen Weg noch als experimentell; die Version ist deshalb exakt festgelegt und nur Entwicklungsabhängigkeit. Mit Astro 6 entfällt diese Prüfung, weil dort bereits Astros eigene `Font.astro` unter dem Content Mapper einen Typfehler meldet. Sobald `@astrojs/check` TypeScript 7 unterstützt oder durch den Content Mapper abgelöst ist, können der Alias und TypeScript 6 entfallen.
 
+Die Versionen von `@emnapi/core` und `@emnapi/runtime` müssen im Lockfile zusammenpassen, sonst bricht `astro check` mit `convertToTsx is not a function` ab. Deshalb nach jedem Dependency-Update `npm run test:integration` ohne Versionsvorgaben ausführen.
+
 Die Node-Typen bleiben auf der Node-24-Linie, damit keine Funktionen neuerer Node-Versionen in den Code gelangen. Die CI prüft Node 22.23.4, 24.24.0 und 26.15.1 jeweils mit Astro 7 (Lockfile-Stand) sowie mit den folgenden Versionsvorgaben, jeweils mit Wrangler 4.176.2:
 
 | Astro | Vite | `@astrojs/node` | `@astrojs/cloudflare` |
