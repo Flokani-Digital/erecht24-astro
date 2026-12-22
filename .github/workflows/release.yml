@@ -18,9 +18,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: '24.22.1'
+          node-version: '24.24.0'
           cache: npm
       - name: Auslöser prüfen (Tag passt zur Version, manueller Lauf nur auf main)
         run: |
@@ -52,9 +52,9 @@ jobs:
       id-token: write # OIDC für npm Trusted Publishing und Provenance
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: '24.22.1'
+          node-version: '24.24.0'
           registry-url: 'https://registry.npmjs.org'
       - name: npm-Version prüfen (Trusted Publishing ab 11.5.1)
         run: |

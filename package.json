@@ -5,7 +5,7 @@
   "author": "Flokani GmbH",
   "type": "module",
   "license": "MIT",
-  "engines": { "node": "^22.23.4 || ^24.0.0" },
+  "engines": { "node": "^22.23.4 || ^24.0.0 || ^26.0.0" },
   "exports": {
     ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
     "./LegalText.astro": "./components/LegalText.astro"
