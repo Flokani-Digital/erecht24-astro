@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { apiKey, pluginKey, texts, createMockServer } from '../support/mock-server.mjs';
+import { announcedUrl, redact, serverReport } from '../support/diagnose.mjs';
+import { killCommand } from '../support/kill-command.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const preload = join(root, 'test/support/mock-fetch.mjs');
@@ -26,26 +29,22 @@ const cleanEnv = {
   ASTRO_DEV_BACKGROUND: '1', ASTRO_PREVIEW_BACKGROUND: '1',
   NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${JSON.stringify(preload)}`,
 };
-for (const key of ['ERECHT24_API_KEY', 'ERECHT24_PLUGIN_KEY', 'RECHTSTEXTE_TEST_CREDENTIALS', 'RECHTSTEXTE_TEST_ORIGIN']) delete cleanEnv[key];
+// VS Code suppresses the Cloudflare plugin's debug route even with an active inspector.
+for (const key of ['ERECHT24_API_KEY', 'ERECHT24_PLUGIN_KEY', 'RECHTSTEXTE_TEST_CREDENTIALS', 'RECHTSTEXTE_TEST_ORIGIN', 'VSCODE_INSPECTOR_OPTIONS']) delete cleanEnv[key];
 const requests = new Set();
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function command(binary, args, cwd, env = cleanEnv) {
   const grouped = process.platform !== 'win32';
   const child = spawn(binary, args, { cwd, env, detached: grouped, stdio: ['ignore', 'pipe', 'pipe'] });
+  const startedAt = Date.now();
   let output = '';
   let exited = false;
   let killTimer;
-  const kill = (signal) => {
-    try {
-      if (grouped && child.pid) process.kill(-child.pid, signal);
-      else child.kill(signal);
-    } catch (error) { if (error.code !== 'ESRCH') throw error; }
-  };
   const stop = () => {
     if (exited) return;
-    kill('SIGTERM');
-    killTimer ??= setTimeout(() => kill('SIGKILL'), 3_000);
+    killCommand(child, 'SIGTERM');
+    killTimer ??= setTimeout(() => killCommand(child, 'SIGKILL'), 3_000);
   };
   const timer = setTimeout(stop, 240_000);
   child.stdout.on('data', (data) => { output += data; });
@@ -55,7 +54,9 @@ function command(binary, args, cwd, env = cleanEnv) {
     child.once('error', (error) => { cleanup(); reject(error); });
     child.once('close', (code) => { cleanup(); resolve({ code, output }); });
   });
-  return { child, done, stop: async () => { stop(); await done; }, output: () => output, exited: () => exited };
+  // Servers may fail before stop() awaits the original promise.
+  done.catch(() => {});
+  return { child, startedAt, done, stop: async () => { stop(); await done; }, output: () => output, exited: () => exited };
 }
 
 // Include the body in the deadline: streamed errors can send headers and then hang.
@@ -89,28 +90,63 @@ async function until(check, timeout, description) {
     if (await check(deadline - Date.now())) return;
     await pause(100);
   }
-  assert.fail(description);
+  // Evaluate lazily: the output at the deadline matters, not the output at the start.
+  assert.fail(typeof description === 'function' ? await description() : description);
+}
+
+function report(server, url, lastResponse, lastError) {
+  const { child, startedAt } = server;
+  return serverReport({
+    pid: child.pid, startedAt, exitCode: child.exitCode, signalCode: child.signalCode, output: server.output(),
+    ports: [...new Set([new URL(url).port, 9229])], lastResponse, lastError,
+  });
+}
+
+// Never poll the requested port blindly. port() checks 127.0.0.1 only and releases the port again, but Vite
+// also requires it to be free on all addresses. Otherwise it logs that and listens on the next one.
+async function astroUrl(server, requested) {
+  let url;
+  await until(() => {
+    assert.ok(!server.exited(), redact(server.output()));
+    url = announcedUrl(server.output());
+    return url !== undefined;
+  }, 60_000, async () => `Server meldet keine Adresse (angefragt: Port ${requested})\n${await report(server, `http://127.0.0.1:${requested}`)}`);
+  return url;
 }
 
 async function waitForPage(server, url, marker) {
   let body;
+  let lastResponse;
+  let lastError;
   await until(async (remaining) => {
-    assert.ok(!server.exited(), server.output());
+    assert.ok(!server.exited(), redact(server.output()));
     try {
       const result = await request(url, Math.min(5_000, remaining));
       body = result.body;
-      return result.status === 200 && (!marker || body.includes(marker));
+      const found = !marker || body.includes(marker);
+      lastResponse = `HTTP ${result.status}${found ? '' : ', Marker fehlt'}`;
+      return result.status === 200 && found;
     } catch (error) {
       if (error.name === 'AssertionError') throw error;
+      lastError = `${error.message}${error.cause ? ` (${error.cause.code ?? error.cause.message})` : ''}`;
       return false;
     }
-  }, 60_000, `Server/Marker nicht erreichbar: ${url}\n${server.output()}`);
+  }, 60_000, async () => `Server/Marker nicht erreichbar: ${url}\n${await report(server, url, lastResponse, lastError)}`);
   return body;
 }
 
+async function reservePort(max = 65535) {
+  const socket = createServer((connection) => connection.destroy());
+  for (;;) {
+    socket.listen(0, '127.0.0.1');
+    await once(socket, 'listening');
+    if (socket.address().port <= max) return socket;
+    await new Promise((resolve) => socket.close(resolve));
+  }
+}
+
 async function port() {
-  const socket = createServer();
-  await new Promise((resolve, reject) => { socket.once('error', reject); socket.listen(0, '127.0.0.1', resolve); });
+  const socket = await reservePort();
   const value = socket.address().port;
   await new Promise((resolve) => socket.close(resolve));
   return value;
@@ -170,9 +206,9 @@ async function expectRenderError(server, url, message, status = 500) {
   } else if (status === 'stream' && result.status === 200) {
     assert.ok(!result.body.includes('</html>'), 'Fehlerrequest lieferte ein vollständiges HTML-Dokument');
     assert.ok(!result.body.includes(texts.imprint.html_de), 'Fehlerrequest lieferte den Rechtstext');
-  } else if (status) assert.equal(result.status, status === 'stream' ? 500 : status, result.body);
+  } else if (status) assert.equal(result.status, status === 'stream' ? 500 : status, redact(result.body));
   else assert.ok(result.status >= 400, `Unerwartete erfolgreiche Runtime-Antwort: ${result.status}`);
-  await until(() => message.test(server.output().slice(logOffset)), 5_000, `Frische Paketfehlermeldung fehlt:\n${server.output()}`);
+  await until(() => message.test(server.output().slice(logOffset)), 5_000, () => `Frische Paketfehlermeldung fehlt:\n${redact(server.output())}`);
   return result?.body ?? '';
 }
 
@@ -189,7 +225,7 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
   const work = await mkdtemp(join(root, '.test-work/integration-'));
   t.diagnostic(`Testartefakte: ${work}`);
   const packed = await command('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', work], root).done;
-  assert.equal(packed.code, 0, packed.output);
+  assert.equal(packed.code, 0, redact(packed.output));
   const [pack] = JSON.parse(packed.output);
   for (const path of ['LICENSE', 'components/LegalText.astro', 'dist/index.d.ts']) assert.ok(pack.files.some((entry) => entry.path === path), `Fehlt im Archiv: ${path}`);
   assert.ok(pack.files.every((entry) => /^(dist\/|components\/|README.md$|LICENSE$|package.json$)/.test(entry.path)));
@@ -204,17 +240,25 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
   for (const entry of pack.files) secretFree(await readFile(join(root, entry.path), 'utf8'));
 
   const dirs = {};
+  let installedCloudflareVersion;
   const rootPackage = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
   const overrides = {
     astro: 'RECHTSTEXTE_TEST_ASTRO_VERSION', '@astrojs/node': 'RECHTSTEXTE_TEST_ADAPTER_VERSION',
     '@astrojs/cloudflare': 'RECHTSTEXTE_TEST_CLOUDFLARE_VERSION', cf: 'RECHTSTEXTE_TEST_CF_VERSION', wrangler: 'RECHTSTEXTE_TEST_WRANGLER_VERSION', vite: 'RECHTSTEXTE_TEST_VITE_VERSION',
   };
+  // Users do not have the svgo override: test projects must resolve what svgo itself requests.
+  const { svgo: _rootOnly, ...inheritedOverrides } = rootPackage.overrides;
   const hasOverrides = Object.values(overrides).some((name) => process.env[name]);
   for (const kind of targets) {
     const directory = dirs[kind] = join(work, kind);
     await mkdir(directory);
     let config = await readFile(join(root, 'examples', kind, 'astro.config.mjs'), 'utf8');
     config = config.replace("../static/src/", './src/').replace("trailingSlash: 'always',", "trailingSlash: 'always', vite: { server: { hmr: false } },");
+    if (kind === 'cloudflare') {
+      const isolated = config.replace('adapter: cloudflare()', 'adapter: cloudflare({ inspectorPort: false })');
+      assert.notEqual(isolated, config, 'Cloudflare-Inspector im Testprojekt nicht deaktiviert');
+      config = isolated;
+    }
     await writeFile(join(directory, 'astro.config.mjs'), config);
     await cp(join(root, 'examples', kind, 'tsconfig.json'), join(directory, 'tsconfig.json'));
     if (kind === 'cloudflare') await cp(join(root, 'examples/cloudflare', cloudflareConfig), join(directory, cloudflareConfig));
@@ -223,9 +267,11 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
     const dependencies = { '@flokani.digital/erecht24-astro': `file:${join(work, pack.filename)}` };
     const names = ['astro', '@astrojs/check', 'typescript', 'vite', ...(kind === 'ssr' ? ['@astrojs/node'] : kind === 'cloudflare' ? ['@astrojs/cloudflare', cf15 ? 'cf' : 'wrangler'] : [])];
     for (const name of names) dependencies[name] = process.env[overrides[name]] || JSON.parse(await readFile(join(root, 'node_modules', name, 'package.json'), 'utf8')).version;
+    // astro check needs TypeScript 5/6; TypeScript 7 is installed next to it under an alias.
+    if (kind === 'static') for (const name of ['typescript-7', '@astrojs/ts-content-mapper']) dependencies[name] = rootPackage.devDependencies[name];
     const project = {
       name: `erecht24-test-${kind}`, private: true, type: 'module', dependencies,
-      overrides: rootPackage.overrides,
+      overrides: inheritedOverrides,
     };
     await writeFile(join(directory, 'package.json'), JSON.stringify(project));
     if (!hasOverrides) {
@@ -239,11 +285,15 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
     // npm ci caches tarballs, but does not guarantee cached registry metadata.
     // Allow missing metadata/packages to be fetched even without version overrides.
     const installed = await command('npm', ['install', '--prefer-offline', '--ignore-scripts', '--no-audit', '--no-fund'], directory).done;
-    assert.equal(installed.code, 0, installed.output);
+    assert.equal(installed.code, 0, redact(installed.output));
+    // The copied root lockfile must not leak versions that only the root override allows (npm ls fails on invalid ranges).
+    const selectors = await command('npm', ['ls', 'css-select', 'css-what'], directory).done;
+    assert.equal(selectors.code, 0, redact(selectors.output));
     await installedLinks(join(directory, 'node_modules/@flokani.digital/erecht24-astro'));
     // Make the tested stack visible and fail if an override was not honoured.
     const resolved = {};
     for (const name of names) resolved[name] = JSON.parse(await readFile(join(directory, 'node_modules', name, 'package.json'), 'utf8')).version;
+    if (kind === 'cloudflare') installedCloudflareVersion = resolved['@astrojs/cloudflare'];
     for (const name of names) {
       const wanted = process.env[overrides[name]];
       if (wanted) assert.equal(resolved[name], wanted, `${name} ${resolved[name]} statt ${wanted} installiert`);
@@ -258,28 +308,54 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
   const assertCalls = () => {
     assert.deepEqual(mock.calls.map((call) => call.type).sort(), allTypes);
     for (const call of mock.calls) {
-      assert.equal(call.headers['erecht24-api-key'], apiKey);
-      assert.equal(call.headers['erecht24-plugin-key'], pluginKey);
+      assert.ok(call.headers['erecht24-api-key'] === apiKey, 'erecht24-api-key');
+      assert.ok(call.headers['erecht24-plugin-key'] === pluginKey, 'erecht24-plugin-key');
     }
   };
   const successfulBuild = async (kind, variables = env, args = []) => {
     mock.reset();
     const result = await astro(kind, ['build', ...args], variables).done;
     secretFree(result.output);
-    assert.equal(result.code, 0, result.output);
+    assert.equal(result.code, 0, redact(result.output));
     assertCalls();
     await assertBuild(outputDir(kind));
     await productionFree(buildDir(kind));
+    return result.output;
   };
 
   await runCase('sync und check ohne Zugangsdaten und API für alle Targets', async () => {
     mock.reset();
     for (const kind of targets) for (const cmd of ['sync', 'check']) {
       const result = await astro(kind, [cmd], keyless).done;
-      assert.equal(result.code, 0, result.output);
+      assert.equal(result.code, 0, redact(result.output));
       secretFree(result.output);
     }
     assert.equal(mock.calls.length, 0);
+  });
+  const astroVersion = JSON.parse(await readFile(join(dirs.static, 'node_modules/astro/package.json'), 'utf8')).version;
+  // Astro 6 ships a Font.astro that already fails under the content mapper, independent of this package.
+  if (Number(astroVersion.split('.')[0]) < 7) t.diagnostic(`TypeScript 7 mit ts-content-mapper nicht geprüft: Astro ${astroVersion} wird davon nicht unterstützt`);
+  else await runCase('static: Typ-Injektion und LegalText.astro unter TypeScript 7 mit ts-content-mapper', async () => {
+    const tsconfig = join(dirs.static, 'tsconfig.ts7.json');
+    const probe = join(dirs.static, 'src/ts7-probe.astro');
+    const tsc = () => command(process.execPath, [join(dirs.static, 'node_modules/typescript-7/bin/tsc'), '-p', tsconfig, '--noEmit', '--runExternalCode', '--pretty', 'false'], dirs.static, keyless).done;
+    await writeFile(tsconfig, JSON.stringify({ extends: './tsconfig.json', contentMappers: [{ package: '@astrojs/ts-content-mapper', extensions: ['.astro'] }] }));
+    try {
+      const valid = await tsc();
+      assert.equal(valid.code, 0, redact(valid.output));
+      // Wrong usage must fail, otherwise a mapper without effect would pass too.
+      await writeFile(probe, `---
+import LegalText from '@flokani.digital/erecht24-astro/LegalText.astro';
+import content from 'virtual:flokani-erecht24-astro';
+const wrong: number = content.languages;
+---
+<LegalText type="falsch" />
+`);
+      const invalid = await tsc();
+      assert.notEqual(invalid.code, 0, 'Falsche Typen wurden nicht erkannt');
+      assert.match(redact(invalid.output), /ts7-probe\.astro\(4,\d+\): error TS2322/);
+      assert.match(redact(invalid.output), /ts7-probe\.astro\(6,\d+\): error TS2322/);
+    } finally { await rm(probe, { force: true }); await rm(tsconfig, { force: true }); }
   });
   for (const kind of targets) await runCase(`${kind}: DE/EN/Social-Media-Build und schlüsselfreie Produktion`, async () => {
     await successfulBuild(kind);
@@ -289,10 +365,11 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
       ? command(process.execPath, ['dist/server/entry.mjs'], dirs[kind], { ...keyless, HOST: '127.0.0.1', PORT: String(number) })
       : astro(kind, ['preview', '--host', '127.0.0.1', '--port', String(number), '--ignore-lock'], keyless);
     try {
-      await waitForPage(preview, `http://127.0.0.1:${number}/`);
+      const url = kind === 'ssr' ? `http://127.0.0.1:${number}` : await astroUrl(preview, number);
+      await waitForPage(preview, url + '/');
       for (const [pathname, html] of legalPages) {
-        const result = await request(`http://127.0.0.1:${number}${pathname}`);
-        assert.equal(result.status, 200, `${pathname}\n${preview.output()}`);
+        const result = await request(url + pathname);
+        assert.equal(result.status, 200, `${pathname}\n${redact(preview.output())}`);
         assert.ok(result.body.includes(html));
       }
       assert.equal(mock.calls.length, 0);
@@ -307,8 +384,8 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
       mock.reset('unauthorized');
       const number = await port();
       const dev = astro(kind, ['dev', '--host', '127.0.0.1', '--port', String(number), '--ignore-lock']);
-      const url = `http://127.0.0.1:${number}`;
       try {
+        const url = await astroUrl(dev, number);
         await waitForPage(dev, url + '/', 'Rechtstexte im Astro-Projekt');
         assert.equal(mock.calls.length, 0);
         try {
@@ -327,11 +404,11 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
         mock.reset();
         const number = await port();
         const dev = astro(kind, ['dev', '--host', '127.0.0.1', '--port', String(number), '--ignore-lock']);
-        const url = `http://127.0.0.1:${number}`;
         let gate;
         let pendingPages = [];
         let stage = 'readiness';
         try {
+          const url = await astroUrl(dev, number);
           await waitForPage(dev, url + '/', 'Rechtstexte im Astro-Projekt');
           assert.equal(mock.calls.length, 0);
           stage = 'parallele Seiten mit Mock-Gate';
@@ -340,7 +417,7 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
           pendingPages = legalPages.map(async ([pathname, html]) => {
             const result = await request(url + pathname);
             settled++;
-            assert.equal(result.status, 200, `${pathname}\n${dev.output()}`);
+            assert.equal(result.status, 200, pathname);
             assert.ok(result.body.includes(html));
           });
           // Attach a handler immediately so a failing peer never becomes unhandled.
@@ -368,7 +445,8 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
           }
           secretFree(dev.output());
         } catch (error) {
-          error.message += `\nStart ${start + 1}, Phase: ${stage}\n${dev.output()}\nMock-Dokumentabrufe: ${JSON.stringify(mock.calls.map((call) => call.type))}`;
+          const log = error.message.includes('\nServerausgabe:') ? '' : `\n${redact(dev.output())}`;
+          error.message += `\nStart ${start + 1}, Phase: ${stage}${log}\nMock-Dokumentabrufe: ${JSON.stringify(mock.calls.map((call) => call.type))}`;
           throw error;
         } finally {
           gate?.release();
@@ -379,6 +457,73 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
       }
     });
   }
+
+  // Regression: a taken port made Vite move on while the test polled the old one for 60 s.
+  for (const kind of ['static', 'cloudflare']) await runCase(`${kind}: belegter Port führt zur tatsächlich gemeldeten Adresse`, async () => {
+    mock.reset();
+    // Vite only searches upwards.
+    const blocker = await reservePort(65535 - 10);
+    let dev;
+    let failure;
+    try {
+      const number = blocker.address().port;
+      dev = astro(kind, ['dev', '--host', '127.0.0.1', '--port', String(number), '--ignore-lock']);
+      const url = await astroUrl(dev, number);
+      assert.notEqual(Number(new URL(url).port), number);
+      await waitForPage(dev, url + '/', 'Rechtstexte im Astro-Projekt');
+      secretFree(dev.output());
+    } catch (error) {
+      failure = error;
+      throw error;
+    } finally {
+      try {
+        await dev?.stop();
+      } catch (error) {
+        if (!failure) throw error;
+        throw new AggregateError([failure, error], `${failure.message}\nDev-Server: ${error.message}`);
+      } finally {
+        await new Promise((resolve) => blocker.close(resolve));
+      }
+    }
+  });
+
+  await runCase('cloudflare: Build, Preview und Dev bei belegtem Inspector-Port 9229', async () => {
+    const legacy = installedCloudflareVersion === '13.0.0';
+    if (legacy) t.diagnostic('@astrojs/cloudflare 13.0.0 verwirft inspectorPort. Der Inspector bleibt aktiv, nur die Prüfung auf Deaktivierung entfällt.');
+    const blocker = createServer((socket) => socket.destroy());
+    try {
+      await new Promise((resolve, reject) => {
+        blocker.once('error', (error) => error.code === 'EADDRINUSE' ? resolve() : reject(error));
+        blocker.listen(9229, '127.0.0.1', resolve);
+      });
+      const buildLog = await successfulBuild('cloudflare');
+      const debugStatus = {};
+      for (const cmd of ['preview', 'dev']) {
+        if (cmd === 'dev') await rm(buildDir('cloudflare'), { recursive: true, force: true });
+        mock.reset();
+        const number = await port();
+        const server = astro('cloudflare', [cmd, '--host', '127.0.0.1', '--port', String(number), '--ignore-lock'], cmd === 'preview' ? keyless : env);
+        try {
+          const url = await astroUrl(server, number);
+          await waitForPage(server, url + '/', 'Rechtstexte im Astro-Projekt');
+          const page = await request(url + '/impressum/');
+          assert.equal(page.status, 200, redact(server.output()));
+          assert.ok(page.body.includes(texts.imprint.html_de));
+          // With an inspector on any port, the plugin serves its own debug page.
+          if (!legacy) debugStatus[cmd] = (await request(url + '/__debug/')).status;
+          if (cmd === 'preview') assert.equal(mock.calls.length, 0);
+          else assertCalls();
+          secretFree(server.output());
+        } finally { await server.stop(); }
+      }
+      if (!legacy) {
+        assert.deepEqual(debugStatus, { preview: 404, dev: 404 }, 'Cloudflare-Inspector über /__debug/ erreichbar');
+        assert.doesNotMatch(redact(buildLog), /Default inspector port 9229 not available/, 'Cloudflare-Build weicht auf einen anderen Inspector-Port aus');
+      }
+    } finally {
+      if (blocker.listening) await new Promise((resolve) => blocker.close(resolve));
+    }
+  });
 
   for (const kind of targets) await runCase(`${kind}: Seiten ohne prerender liefern Rechtstexte ohne Runtime-Abruf`, async () => {
     const originals = new Map();
@@ -392,7 +537,7 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
       await rm(buildDir(kind), { recursive: true, force: true });
       mock.reset();
       const build = await astro(kind, ['build']).done;
-      assert.equal(build.code, 0, build.output);
+      assert.equal(build.code, 0, redact(build.output));
       assertCalls();
       secretFree(build.output);
       await productionFree(buildDir(kind));
@@ -406,10 +551,11 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
         ? command(process.execPath, ['dist/server/entry.mjs'], dirs[kind], { ...keyless, HOST: '127.0.0.1', PORT: String(number) })
         : astro(kind, ['preview', '--host', '127.0.0.1', '--port', String(number), '--ignore-lock'], keyless);
       try {
-        await waitForPage(server, `http://127.0.0.1:${number}/`, 'Rechtstexte im Astro-Projekt');
+        const url = kind === 'ssr' ? `http://127.0.0.1:${number}` : await astroUrl(server, number);
+        await waitForPage(server, url + '/', 'Rechtstexte im Astro-Projekt');
         for (const [pathname, html, lang] of legalPages) {
-          const result = await request(`http://127.0.0.1:${number}${pathname}`);
-          assert.equal(result.status, 200, `${pathname}\n${server.output()}`);
+          const result = await request(url + pathname);
+          assert.equal(result.status, 200, `${pathname}\n${redact(server.output())}`);
           assert.ok(result.body.includes(html));
           assert.ok(result.body.includes(`class="legal-text" lang="${lang}"`));
         }
@@ -431,16 +577,17 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
       // Without a cache the outage still fails and says why.
       mock.reset('maintenance');
       const noCache = await astro(kind, ['build'], env).done;
+      secretFree(noCache.output);
       assert.notEqual(noCache.code, 0);
-      assert.match(noCache.output, /HTTP 503[\s\S]*Kein nutzbarer Cache/);
+      assert.match(redact(noCache.output), /HTTP 503[\s\S]*Kein nutzbarer Cache/);
       await successfulBuild(kind);
       secretFree(await readFile(cacheFile, 'utf8'));
 
       mock.reset('maintenance');
       const fallback = await astro(kind, ['build'], env).done;
       secretFree(fallback.output);
-      assert.equal(fallback.code, 0, fallback.output);
-      assert.match(fallback.output, /nicht erreichbar.*aus dem Cache verwendet/);
+      assert.equal(fallback.code, 0, redact(fallback.output));
+      assert.match(redact(fallback.output), /nicht erreichbar.*aus dem Cache verwendet/);
       assert.ok(mock.calls.length >= 3);
       await assertBuild(outputDir(kind));
       await productionFree(buildDir(kind));
@@ -448,9 +595,10 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
       // Configuration errors never fall back to the cache.
       mock.reset('unauthorized');
       const unauthorized = await astro(kind, ['build'], env).done;
+      secretFree(unauthorized.output);
       assert.notEqual(unauthorized.code, 0);
-      assert.match(unauthorized.output, /HTTP 401/);
-      assert.doesNotMatch(unauthorized.output, /aus dem Cache/);
+      assert.match(redact(unauthorized.output), /HTTP 401/);
+      assert.doesNotMatch(redact(unauthorized.output), /aus dem Cache/);
 
       // An expired snapshot is refused.
       const stored = JSON.parse(await readFile(cacheFile, 'utf8'));
@@ -459,7 +607,7 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
       mock.reset('maintenance');
       const expired = await astro(kind, ['build'], env).done;
       assert.notEqual(expired.code, 0);
-      assert.match(expired.output, /älter als 7 Tage/);
+      assert.match(redact(expired.output), /älter als 7 Tage/);
       secretFree(expired.output);
     } finally {
       await writeFile(configPath, original);
@@ -475,14 +623,14 @@ test('Gepacktes Paket in unabhängigen Astro- und workerd-Projekten', { timeout:
       mock.reset(scenario);
       const result = await astro('static', ['build'], variables).done;
       assert.notEqual(result.code, 0);
-      assert.match(result.output, message);
+      assert.match(redact(result.output), message);
       secretFree(result.output);
       assert.equal(mock.calls.length, variables === keyless ? 0 : 1);
     }
     mock.reset('warning');
     const result = await astro('static', ['build']).done;
-    assert.equal(result.code, 0, result.output);
-    assert.match(result.output, /Bitte prüfen: Hinweise zur Einbindung\./);
+    assert.equal(result.code, 0, redact(result.output));
+    assert.match(redact(result.output), /Bitte prüfen: Hinweise zur Einbindung\./);
     secretFree(result.output);
   });
   await runCase('envDir, mode und Vorrang gesetzter Umgebungsvariablen', async () => {

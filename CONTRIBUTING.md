@@ -21,8 +21,8 @@ Die Demo ist unter `http://127.0.0.1:4337/` erreichbar. Sie verwendet ausschlie�
 
 | Befehl | Zweck |
 |---|---|
-| `npm run build` | TypeScript-Paket nach `dist/` kompilieren |
-| `npm run check` | TypeScript prüfen |
+| `npm run build` | Paket mit TypeScript 7 nach `dist/` kompilieren |
+| `npm run check` | Paket mit TypeScript 7 prüfen |
 | `npm test` | API-, Inhalts-, Konfigurations-, Retry- und Timeout-Tests |
 | `npm run test:integration` | Paketarchiv installieren; Astro-Builds, Befehle, Umgebungsvariablen und Ausgaben prüfen |
 | `npm run test:live` | Optional: echte eRecht24-API abfragen. Verwendet die öffentlichen Demo-Schlüssel aus der OpenAPI-Beschreibung, **nicht** die eigenen Schlüssel aus `.env` |
@@ -30,6 +30,14 @@ Die Demo ist unter `http://127.0.0.1:4337/` erreichbar. Sie verwendet ausschlie�
 | `npm pack` | Lokales NPM-Archiv erstellen; veröffentlicht nichts |
 
 Die Integrationstests verwenden drei getrennte Projekte unter `.test-work/`: statische Ausgabe, Node-SSR und Cloudflare mit dem standardmäßigen `workerd`-Prerendering. Sie installieren das tatsächliche Paketarchiv und starten lokale HTTP-Server. Vorher `npm ci` ausführen. NPM verwendet seinen lokalen Cache bevorzugt und darf fehlende Registry-Metadaten oder Pakete nachladen; ein vollständig vorgefüllter Cache ist nicht erforderlich. Echte eRecht24-Aufrufe sind im Testprozess gesperrt. Prozesse und Server werden auch bei Fehlern beendet. Erfolgreiche Testprojekte werden gelöscht; bei Fehlern bleiben die Artefakte unter `.test-work/` für die Diagnose erhalten.
+
+Bei parallelen Cloudflare-Tests ließ sich lokal ein Wettlauf um den Inspector-Port 9229 reproduzieren. Belegt ein anderer Prozess den Port zwischen Prüfung und Start, kann der Build mit `EADDRINUSE` abbrechen oder `astro preview` dauerhaft HTTP 500 liefern. Im erzeugten Cloudflare-Testprojekt deaktiviert `inspectorPort: false` den Inspector ab Adapter 13.7.0. Ein Regressionstest belegt Port 9229 und prüft, dass der Build keinen Ausweichport meldet und die Debug-Route `/__debug/` bei Preview und Dev HTTP 404 liefert.
+
+**Astro 6.0.0 mit Adapter 13.0.0 lokal nur einzeln starten.** Dieser Adapter verwirft die Option, der Inspector bleibt aktiv. Deshalb darf auf demselben Rechner kein anderer Cloudflare-Lauf parallel laufen. Der Test meldet die Ausnahme und prüft weiterhin Build, Preview und Dev bei belegtem Port. In der CI hat jeder Job eine eigene Maschine.
+
+Eine weitere mögliche Erklärung für einen Timeout ist ein Wechsel des HTTP-Ports. Ist der angefragte Port belegt, kann Vite auf den nächsten ausweichen. Der Test verwendet daher die von Astro als `Local` gemeldete Adresse. Warum `astro dev` mit Astro 7.4.2 in einem CI-Lauf den Timeout erreichte, ist weiterhin ungeklärt.
+
+Beim Warten auf Astros `Local`-Adresse oder auf eine Seite mit `waitForPage` erstellt der Test bei Zeitüberschreitung einen Diagnosebericht. Er nennt die letzte HTTP-Antwort und den letzten Abruffehler getrennt sowie Prozesszustand und Alter. Unter macOS und Linux kommen, soweit abrufbar, die Prozessgruppe und die Belegung von HTTP-Port und Port 9229 hinzu. Bei langer Serverausgabe zeigt er Anfang und Ende. Die Testschlüssel werden vor dem Kürzen geschwärzt (`test/support/diagnose.mjs`).
 
 ## Schlüssel
 
@@ -39,7 +47,16 @@ Der Developer-Key (Plugin-Key) steht in `src/plugin-key.ts` und ist im veröffen
 
 Zielbereich: Astro `^6.0.0 || ^7.4.2`, Vite `^7.3.1 || ^8.3.5` und Node `^22.23.4 || ^24.0.0 || ^26.0.0`. Die Entwicklungsabhängigkeiten (und damit `npm test` lokal) verwenden Astro 7.5.3, Vite 8.4.5, `@astrojs/node` 11.2.2, `@astrojs/cloudflare` 15.0.0, `cf` 1.3.0 und `@astrojs/check` 0.9.12.
 
-TypeScript bleibt auf der aktuellen kompatiblen 6.x-Linie (6.0.3). `@astrojs/check` 0.9.12 unterstützt laut Peer-Abhängigkeit nur TypeScript 5 und 6; ein Wechsel auf TypeScript 7 setzt dessen Unterstützung voraus. Die Node-Typen bleiben auf der Node-24-Linie, damit keine Funktionen neuerer Node-Versionen in den Code gelangen. Die CI prüft Node 22.23.4, 24.24.0 und 26.15.1 jeweils mit Astro 7 (Lockfile-Stand) sowie mit den folgenden Versionsvorgaben, jeweils mit Wrangler 4.176.2:
+Im Projekt sind zwei TypeScript-Versionen installiert:
+
+- **TypeScript 7** (`typescript-7`, ein npm-Alias auf `typescript` 7.1.2) kompiliert und prüft das Paket mit `npm run build` und `npm run check`. Die Skripte rufen es über den Pfad auf, weil `tsc` in `node_modules/.bin` zu TypeScript 6 gehört.
+- **TypeScript 6** (`typescript`, 6.0.3) verwendet `astro check` in den Testprojekten. `@astrojs/check` 0.9.12 unterstützt nur TypeScript 5 und 6 und bricht unter TypeScript 7 ab. Ohne den Alias entstünde deshalb ein Peer-Konflikt.
+
+Für Projekte mit TypeScript 7 prüft der Integrationstest im statischen Testprojekt zusätzlich die Typ-Injektion und `LegalText.astro` mit `@astrojs/ts-content-mapper` 0.2.1 (`tsc --noEmit --runExternalCode`), einschließlich einer Gegenprobe mit falschen Typen. Astro bezeichnet diesen Weg noch als experimentell; die Version ist deshalb exakt festgelegt und nur Entwicklungsabhängigkeit. Mit Astro 6 entfällt diese Prüfung, weil dort bereits Astros eigene `Font.astro` unter dem Content Mapper einen Typfehler meldet. Sobald `@astrojs/check` TypeScript 7 unterstützt oder durch den Content Mapper abgelöst ist, können der Alias und TypeScript 6 entfallen.
+
+Die Versionen von `@emnapi/core` und `@emnapi/runtime` müssen im Lockfile zusammenpassen, sonst bricht `astro check` mit `convertToTsx is not a function` ab. Deshalb nach jedem Dependency-Update `npm run test:integration` ohne Versionsvorgaben ausführen.
+
+Die Node-Typen bleiben auf der Node-24-Linie, damit keine Funktionen neuerer Node-Versionen in den Code gelangen. Die CI prüft Node 22.23.4, 24.24.0 und 26.15.1 jeweils mit Astro 7 (Lockfile-Stand) sowie mit den folgenden Versionsvorgaben, jeweils mit Wrangler 4.176.2:
 
 | Astro | Vite | `@astrojs/node` | `@astrojs/cloudflare` |
 | --- | --- | --- | --- |
@@ -52,13 +69,15 @@ Der Cloudflare-Adapter 15 verlangt Astro ab 7.5.0, verwendet `cf` statt Wrangler
 
 Die Adapter sind für Nutzer optional und nur Teil des Teststacks. Die Versionen stehen in `.github/workflows/ci.yml`; bei neuen Versionen dort und hier anpassen. Pflicht-Check für `main` ist nur der Sammel-Job „CI bestanden“; er wird nur grün, wenn alle Matrix-Jobs erfolgreich sind.
 
-Ein npm-Override hebt indirekte `undici`-7.x-Abhängigkeiten auf mindestens 7.30.1 an. Das betrifft die Testläufe mit Adapter 13 und 14, die über Wrangler und Miniflare noch `undici` 7.x mitbringen; ältere Stände sind unter anderem von [GHSA-xjj6-f33q-929c](https://github.com/nodejs/undici/security/advisories/GHSA-xjj6-f33q-929c) betroffen. Der Stack mit Adapter 15 enthält kein `undici` 7.x mehr. Die unabhängigen Testprojekte übernehmen denselben Override. Sobald die Adapter 13 und 14 nicht mehr getestet werden, kann er nach erneuter Audit- und Integrationsprüfung entfernt werden.
+Ein npm-Override hebt indirekte `undici`-7.x-Abhängigkeiten auf mindestens 7.30.1 an. Das betrifft die Testläufe mit Adapter 13 und 14, die über Wrangler und Miniflare noch `undici` 7.x mitbringen; ältere Stände sind unter anderem von [GHSA-xjj6-f33q-929c](https://github.com/nodejs/undici/security/advisories/GHSA-xjj6-f33q-929c) betroffen. Der Stack mit Adapter 15 enthält kein `undici` 7.x mehr. Die unabhängigen Testprojekte übernehmen diesen Override. Sobald die Adapter 13 und 14 nicht mehr getestet werden, kann er nach erneuter Audit- und Integrationsprüfung entfernt werden.
+
+Ein zweiter Override gilt nur unterhalb von `svgo` (kommt über Astro) und hebt `css-what` auf 8.1 und das dazu passende `css-select` auf 7 an. `svgo` 4.1.0 verlangt noch `css-what` 7, das von [GHSA-4x64-245j-54h4](https://github.com/advisories/GHSA-4x64-245j-54h4), [GHSA-2xp8-p559-r942](https://github.com/advisories/GHSA-2xp8-p559-r942) und [GHSA-9j36-46c5-8qff](https://github.com/advisories/GHSA-9j36-46c5-8qff) betroffen ist. Beide Pakete sind nur noch ESM; der CommonJS-Einstieg von `svgo` braucht deshalb `require(esm)`, das alle unterstützten Node-Versionen mitbringen. Der Override wirkt nur in diesem Repository, nicht bei Nutzern des Pakets. Die Testprojekte übernehmen ihn deshalb bewusst nicht und prüfen den Stand, den Nutzer tatsächlich installieren. Er kann entfernt werden, sobald Astro ein `svgo`-Release mit `css-what` ab 8.1 installiert ([svg/svgo#2357](https://github.com/svg/svgo/pull/2357)); dann auch die Ausnahme in `test/integration/package.test.mjs` entfernen und `npm audit` erneut prüfen.
 
 Die automatisierten Tests decken insbesondere Folgendes ab:
 
 - Unveränderte DE-/EN-Inhalte in statischen Seiten sowie in vorgerenderten Node-SSR- und Cloudflare-Seiten.
-- Installation aus dem tatsächlichen NPM-Archiv, Komponentenexport und Typ-Injektion mit `astro check`.
-- Einen Abruf pro Dokument, gemeinsame laufende Dev-Anfragen, Cache-Erhalt über HMR und einen frischen Abruf nach echtem Serverneustart.
+- Installation aus dem tatsächlichen NPM-Archiv, Komponentenexport und Typ-Injektion mit `astro check` (TypeScript 6) sowie ab Astro 7 mit TypeScript 7 und `ts-content-mapper`.
+- Einen Abruf pro Dokument, gemeinsame laufende Dev-Anfragen, Cache-Erhalt nach einer Seitenänderung im laufenden Dev-Server und einen frischen Abruf nach echtem Serverneustart.
 - Einen fehlgeschlagenen Dev-Abruf (HTTP 401) über echtes HTTP mit kontrollierter Paketmeldung.
 - Erfolgreiche Ausgabe der Rechtstexte auf Seiten ohne `prerender` mit allen drei Targets, ohne API-Abrufe oder Zugangsdaten zur Laufzeit.
 - Fehler, leere Texte, Warnungen, Wiederholungen und einen hängenden HTTP-Response-Body.
@@ -92,7 +111,7 @@ Für die Cloudflare-Adapter 13 und 14 ist `RECHTSTEXTE_TEST_WRANGLER_VERSION` er
 
 Vite muss zur Astro-Version passen (Astro 6: Vite 7, Astro 7: Vite 8), sonst scheitert die Installation an den Peer-Abhängigkeiten.
 
-Ohne diese Variablen verwenden die Testprojekte die im Root-Projekt installierten Versionen und übernehmen dessen Lockfile. Die Overrides gelten nur für die Testprojekte und ändern die Paketabhängigkeiten nicht. Die Mindestversionsprüfung verwendet Node 22.23.4 und die oben angegebenen Astro-, Adapter-, Wrangler- und Vite-Versionen.
+Ohne diese Variablen verwenden die Testprojekte die im Root-Projekt installierten Versionen und dessen Lockfile als Ausgangspunkt. Von den npm-Overrides übernehmen sie nur den für `undici`. Die Versionsvorgaben per Umgebungsvariable gelten nur für die Testprojekte und ändern die Paketabhängigkeiten nicht. Die Mindestversionsprüfung verwendet Node 22.23.4 und die oben angegebenen Astro-, Adapter-, Wrangler- und Vite-Versionen.
 
 Alle API- und Adapterprüfungen verwenden künstliche Rechtstexte und lokale Server.
 
