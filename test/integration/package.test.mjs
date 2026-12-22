@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { apiKey, pluginKey, texts, createMockServer } from '../support/mock-server.mjs';
 import { announcedUrl, redact, serverReport } from '../support/diagnose.mjs';
+import { killCommand } from '../support/kill-command.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const preload = join(root, 'test/support/mock-fetch.mjs');
@@ -40,16 +41,10 @@ function command(binary, args, cwd, env = cleanEnv) {
   let output = '';
   let exited = false;
   let killTimer;
-  const kill = (signal) => {
-    try {
-      if (grouped && child.pid) process.kill(-child.pid, signal);
-      else child.kill(signal);
-    } catch (error) { if (error.code !== 'ESRCH') throw error; }
-  };
   const stop = () => {
     if (exited) return;
-    kill('SIGTERM');
-    killTimer ??= setTimeout(() => kill('SIGKILL'), 3_000);
+    killCommand(child, 'SIGTERM');
+    killTimer ??= setTimeout(() => killCommand(child, 'SIGKILL'), 3_000);
   };
   const timer = setTimeout(stop, 240_000);
   child.stdout.on('data', (data) => { output += data; });
